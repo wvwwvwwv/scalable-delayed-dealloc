@@ -1,5 +1,9 @@
 # Changelog
 
+4.5.1
+
+* Migrate to [`codeberg`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc).
+
 4.5.0
 
 * Add `Guard::set_has_garbage`.
