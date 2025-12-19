@@ -2,7 +2,6 @@
 
 [![Cargo](https://img.shields.io/crates/v/sdd)](https://crates.io/crates/sdd)
 ![Crates.io](https://img.shields.io/crates/l/sdd)
-![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/wvwwvwwv/scalable-delayed-dealloc/sdd.yml?branch=main)
 
 A scalable lock-free delayed memory reclaimer that emulates garbage collection by keeping track of memory reachability.
 
@@ -183,4 +182,4 @@ assert_eq!(stack.pop().map(|e| **e), Some(1));
 assert!(stack.pop().is_none());
 ```
 
-## [Changelog](https://github.com/wvwwvwwv/scalable-delayed-dealloc/blob/main/CHANGELOG.md)
+## [Changelog](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/src/branch/main/CHANGELOG.md)
