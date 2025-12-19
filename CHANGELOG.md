@@ -3,6 +3,7 @@
 4.5.1
 
 * Migrate to [`codeberg`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc).
+* Remove `LinkedEntry::take_inner`: the method is highly dangerous to use.
 
 4.5.0
 

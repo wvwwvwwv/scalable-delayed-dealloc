@@ -1,7 +1,7 @@
 /// [`Epoch`] is a unit of time that dictates the lifetime of retired memory regions.
 ///
 /// The global epoch rotates `64` [`Epoch`] values in a range of `[0..63]`, instead of monotonically
-/// increasing to reduce the memory footprint.
+/// increasing to reduce the memory footprint of the [`Epoch`] values.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Epoch {
     value: u8,
@@ -112,13 +112,6 @@ impl Epoch {
     }
 }
 
-impl From<Epoch> for u8 {
-    #[inline]
-    fn from(epoch: Epoch) -> Self {
-        epoch.value
-    }
-}
-
 impl TryFrom<u8> for Epoch {
     type Error = Epoch;
 
@@ -131,5 +124,12 @@ impl TryFrom<u8> for Epoch {
                 value: value % Self::NUM_EPOCHS,
             })
         }
+    }
+}
+
+impl From<Epoch> for u8 {
+    #[inline]
+    fn from(epoch: Epoch) -> Self {
+        epoch.value
     }
 }

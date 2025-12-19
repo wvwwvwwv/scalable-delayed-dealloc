@@ -371,22 +371,8 @@ impl<T> LinkedEntry<T> {
     ///
     /// This method has to be called at most once per [`LinkedEntry`], and the caller needs to make
     /// sure that the [`LinkedEntry`] is not accessed via [`LinkedList`] methods.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use sdd::Stack;
-    ///
-    /// let stack: Stack<usize> = Stack::default();
-    ///
-    /// stack.push(37);
-    ///
-    /// let mut entry = stack.pop().unwrap();
-    /// let pushed = unsafe { entry.get_mut().unwrap().take_inner() };
-    /// assert_eq!(pushed, 37);
-    /// ```
     #[inline]
-    pub unsafe fn take_inner(&mut self) -> T {
+    pub(crate) unsafe fn take_inner(&mut self) -> T {
         unsafe { self.instance.take().unwrap_unchecked() }
     }
 
@@ -435,6 +421,7 @@ impl<T: Debug> Debug for LinkedEntry<T> {
         f.debug_struct("Entry")
             .field("instance", &self.instance)
             .field("next", &self.next)
+            .field("marked", &self.is_marked(Relaxed))
             .field("removed", &self.is_deleted(Relaxed))
             .finish()
     }
