@@ -41,7 +41,7 @@ struct CollectorAnchor;
 
 impl Collector {
     /// The number of quiescent states before an epoch update is triggered.
-    const CADENCE: u8 = 64;
+    const CADENCE: u8 = u8::MAX;
 
     /// Represents a quiescent state.
     const INACTIVE: u8 = Epoch::NUM_EPOCHS;

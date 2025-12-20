@@ -1,5 +1,9 @@
 # Changelog
 
+4.5.2
+
+* Adjust epoch countdown parameters.
+
 4.5.1
 
 * Migrate to [`codeberg`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc).
