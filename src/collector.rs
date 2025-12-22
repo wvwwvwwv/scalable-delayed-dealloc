@@ -41,7 +41,7 @@ struct CollectorAnchor;
 
 impl Collector {
     /// The number of quiescent states before an epoch update is triggered.
-    const CADENCE: u8 = u8::MAX;
+    const CADENCE: u8 = 1_u8 << 7;
 
     /// Represents a quiescent state.
     const INACTIVE: u8 = Epoch::NUM_EPOCHS;
@@ -343,12 +343,17 @@ impl Collector {
     }
 
     /// Scans the [`Collector`] instances to update the global epoch.
-    fn scan(collector_ptr: NonNull<Collector>) -> bool {
+    fn scan(collector_ptr: NonNull<Collector>) {
         unsafe {
             debug_assert_eq!(
                 (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INVALID,
                 0
             );
+
+            if u8::from((*collector_ptr.as_ptr()).announcement) != GLOBAL_ROOT.epoch.load(Relaxed) {
+                // No need for further processing if the announcement is not up-to-date.
+                return;
+            }
 
             // Only one thread that acquires the chain lock is allowed to scan the thread-local
             // collectors.
@@ -417,12 +422,9 @@ impl Collector {
                     GLOBAL_ROOT
                         .epoch
                         .store(Epoch::from_u8(known_epoch).next().into(), Relaxed);
-                    return true;
                 }
             }
         }
-
-        false
     }
 
     /// Clears the [`Collector`] chain to if all are invalid.
