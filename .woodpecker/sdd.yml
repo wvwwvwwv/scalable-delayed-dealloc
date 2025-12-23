@@ -1,5 +1,6 @@
 matrix:
   RUST: [stable, nightly]
+  platform: [linux/amd64, linux/arm64]
 
 steps:
   test:
@@ -19,6 +20,7 @@ steps:
       event: [push, pull_request]
       matrix:
         RUST: nightly
+        platform: linux/amd64
     image: rust
     environment:
       CARGO_TERM_COLOR: always
@@ -34,6 +36,7 @@ steps:
       event: [push, pull_request]
       matrix:
         RUST: stable
+        platform: linux/amd64
     image: rust
     environment:
       CARGO_TERM_COLOR: always
@@ -51,6 +54,7 @@ steps:
       event: [push, pull_request]
       matrix:
         RUST: nightly
+        platform: linux/amd64
     image: rust
     environment:
       CARGO_TERM_COLOR: always
@@ -63,6 +67,7 @@ steps:
       event: [push, pull_request]
       matrix:
         RUST: stable
+        platform: linux/amd64
     image: rust
     environment:
       CARGO_TERM_COLOR: always
@@ -74,6 +79,7 @@ steps:
       event: [push, pull_request]
       matrix:
         RUST: stable
+        platform: linux/amd64
     image: rust
     environment:
       CARGO_TERM_COLOR: always
