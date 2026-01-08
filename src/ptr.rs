@@ -270,7 +270,7 @@ impl<'g, T> Ptr<'g, T> {
     pub(super) const fn from(ptr: *const RefCounted<T>) -> Self {
         Self {
             instance_ptr: ptr,
-            _phantom: std::marker::PhantomData,
+            _phantom: PhantomData,
         }
     }
 

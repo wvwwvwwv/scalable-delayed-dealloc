@@ -1,5 +1,9 @@
 # Changelog
 
+4.5.4
+
+* Minor optimization of scanning remote thread-local variables.
+
 4.5.3
 
 * Minor optimization of scanning remote thread-local variables.

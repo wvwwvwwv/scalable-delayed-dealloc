@@ -14,7 +14,7 @@ use super::{Epoch, Tag};
 
 /// [`Collector`] is a garbage collector that reclaims thread-locally unreachable instances
 /// when they are globally unreachable.
-#[derive(Debug, Default)]
+#[derive(Default)]
 #[repr(align(128))]
 pub(super) struct Collector {
     state: AtomicU8,
@@ -30,7 +30,7 @@ pub(super) struct Collector {
 }
 
 /// Data stored in a [`CollectorRoot`] is shared among [`Collector`] instances.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct CollectorRoot {
     epoch: AtomicU8,
     chain_head: AtomicPtr<Collector>,
@@ -358,72 +358,68 @@ impl Collector {
             // Only one thread that acquires the chain lock is allowed to scan the thread-local
             // collectors.
             let lock_result = Self::lock_chain();
-            if let Ok(mut current_collector_ptr) = lock_result {
-                let _guard = ExitGuard::new((), |()| Self::unlock_chain());
+            let Ok(mut current_collector_ptr) = lock_result else {
+                return;
+            };
+            let _guard = ExitGuard::new((), |()| Self::unlock_chain());
 
-                let known_epoch = (*collector_ptr.as_ptr()).state.load(Relaxed);
-                let mut update_global_epoch = true;
-                let mut prev_collector_ptr: *mut Collector = ptr::null_mut();
-                while !current_collector_ptr.is_null() {
-                    if ptr::eq(collector_ptr.as_ptr(), current_collector_ptr) {
-                        prev_collector_ptr = current_collector_ptr;
-                        current_collector_ptr = (*collector_ptr.as_ptr()).next_link.load(Acquire);
+            let known_epoch = (*collector_ptr.as_ptr()).state.load(Relaxed);
+            let mut prev_collector_ptr: *mut Collector = ptr::null_mut();
+            while !current_collector_ptr.is_null() {
+                if ptr::eq(collector_ptr.as_ptr(), current_collector_ptr) {
+                    prev_collector_ptr = current_collector_ptr;
+                    current_collector_ptr = (*collector_ptr.as_ptr()).next_link.load(Acquire);
+                    continue;
+                }
+
+                // `Acquire` is needed in case the other thread is inactive so that this thread
+                // needs to reclaim memory for the thread.
+                let collector_state = (*current_collector_ptr).state.load(Acquire);
+                let next_collector_ptr = (*current_collector_ptr).next_link.load(Acquire);
+                if (collector_state & Self::INVALID) != 0 {
+                    // The collector is obsolete.
+                    let result = if prev_collector_ptr.is_null() {
+                        GLOBAL_ROOT
+                            .chain_head
+                            .fetch_update(Release, Relaxed, |p| {
+                                let tag = Tag::into_tag(p);
+                                debug_assert!(tag == Tag::First || tag == Tag::Both);
+                                if ptr::eq(Tag::unset_tag(p), current_collector_ptr) {
+                                    Some(Tag::update_tag(next_collector_ptr, tag).cast_mut())
+                                } else {
+                                    None
+                                }
+                            })
+                            .is_ok()
+                    } else {
+                        (*prev_collector_ptr)
+                            .next_link
+                            .store(next_collector_ptr, Release);
+                        true
+                    };
+                    if result {
+                        Self::collect(collector_ptr, current_collector_ptr);
+                        current_collector_ptr = next_collector_ptr;
                         continue;
                     }
-
-                    // `Acquire` is needed in case the other thread is inactive so that this thread
-                    // needs to reclaim memory for the thread.
-                    let collector_state = (*current_collector_ptr).state.load(Acquire);
-                    let next_collector_ptr = (*current_collector_ptr).next_link.load(Acquire);
-                    if (collector_state & Self::INVALID) != 0 {
-                        // The collector is obsolete.
-                        let result = if prev_collector_ptr.is_null() {
-                            GLOBAL_ROOT
-                                .chain_head
-                                .fetch_update(Release, Relaxed, |p| {
-                                    let tag = Tag::into_tag(p);
-                                    debug_assert!(tag == Tag::First || tag == Tag::Both);
-                                    if ptr::eq(Tag::unset_tag(p), current_collector_ptr) {
-                                        Some(Tag::update_tag(next_collector_ptr, tag).cast_mut())
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .is_ok()
-                        } else {
-                            (*prev_collector_ptr)
-                                .next_link
-                                .store(next_collector_ptr, Release);
-                            true
-                        };
-                        if result {
-                            Self::collect(collector_ptr, current_collector_ptr);
-                            current_collector_ptr = next_collector_ptr;
-                            continue;
-                        }
-                    } else if (collector_state & Self::INACTIVE) == 0
-                        && collector_state != known_epoch
-                    {
-                        // Not ready for an epoch update.
-                        update_global_epoch = false;
-                        break;
-                    }
-                    prev_collector_ptr = current_collector_ptr;
-                    current_collector_ptr = next_collector_ptr;
+                } else if (collector_state & Self::INACTIVE) == 0 && collector_state != known_epoch
+                {
+                    // Not ready for an epoch update.
+                    return;
                 }
-
-                if update_global_epoch {
-                    // A memory region can be retired after a `SeqCst` barrier in a `Guard`, and the
-                    // memory region can only be deallocated after the thread has observed three
-                    // times of epoch updates. This `SeqCst` fence ensures that the epoch update is
-                    // strictly sequenced after/before a `Guard`, enabling the event of the
-                    // retirement of the memory region is also globally ordered with epoch updates.
-                    fence(SeqCst);
-                    GLOBAL_ROOT
-                        .epoch
-                        .store(Epoch::from_u8(known_epoch).next().into(), Relaxed);
-                }
+                prev_collector_ptr = current_collector_ptr;
+                current_collector_ptr = next_collector_ptr;
             }
+
+            // A memory region can be retired after a `SeqCst` barrier in a `Guard`, and the memory
+            // region can only be deallocated after the thread has observed three times of epoch
+            // updates. This `SeqCst` fence ensures that the epoch update is strictly sequenced
+            // after/before a `Guard`, enabling the event of the retirement of the memory region is
+            // also globally ordered with epoch updates.
+            fence(SeqCst);
+            GLOBAL_ROOT
+                .epoch
+                .store(Epoch::from_u8(known_epoch).next().into(), Relaxed);
         }
     }
 
