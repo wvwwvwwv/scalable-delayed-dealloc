@@ -407,7 +407,7 @@ impl<T> Stack<T> {
             return Err(val);
         }
 
-        let mut new_entry = unsafe { Shared::new_unchecked(LinkedEntry::new(val)) };
+        let mut new_entry = unsafe { Shared::new_with_unchecked(|| LinkedEntry::new(val)) };
         loop {
             new_entry
                 .next()
@@ -468,7 +468,8 @@ impl<T: Clone> Clone for Stack<T> {
         let mut current = self.newest.load(Acquire, &guard);
         let mut oldest: Option<Shared<LinkedEntry<T>>> = None;
         while let Some(entry) = current.as_ref() {
-            let new_entry = unsafe { Shared::new_unchecked(LinkedEntry::new((**entry).clone())) };
+            let new_entry =
+                unsafe { Shared::new_with_unchecked(|| LinkedEntry::new((**entry).clone())) };
             if let Some(oldest) = oldest.take() {
                 oldest
                     .next()

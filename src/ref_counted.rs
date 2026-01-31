@@ -18,6 +18,7 @@ impl<T> RefCounted<T> {
     /// Creates a new [`RefCounted`] that allows ownership sharing.
     #[inline]
     pub(super) fn new_shared<F: FnOnce() -> T>(f: F) -> NonNull<RefCounted<T>> {
+        // LLVM does not ensure in-place initialization: https://godbolt.org/z/GGar3oThh.
         let mut boxed = Box::new_uninit();
         boxed.write(Self {
             instance: f(),

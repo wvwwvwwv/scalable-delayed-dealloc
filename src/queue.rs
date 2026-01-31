@@ -392,7 +392,7 @@ impl<T> Queue<T> {
             return Err(val);
         }
 
-        let mut new_entry = unsafe { Shared::new_unchecked(LinkedEntry::new(val)) };
+        let mut new_entry = unsafe { Shared::new_with_unchecked(|| LinkedEntry::new(val)) };
         loop {
             let result = if let Some(newest_entry) = newest_ptr.as_ref() {
                 newest_entry.next().compare_exchange(
