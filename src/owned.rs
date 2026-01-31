@@ -32,8 +32,25 @@ impl<T: 'static> Owned<T> {
     /// ```
     #[inline]
     pub fn new(t: T) -> Self {
-        Self {
-            instance_ptr: RefCounted::new_unique(t),
+        Self::new_with(|| t)
+    }
+
+    /// Creates a new [`Owned`] with the provided function.
+    ///
+    /// This function is identical to [`Owned::new`] except that the value is constructed after
+    /// memory allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Owned;
+    ///
+    /// let owned: Owned<String> = Owned::new_with(|| String::from("hello"));
+    /// ```
+    #[inline]
+    pub fn new_with<F: FnOnce() -> T>(f: F) -> Owned<T> {
+        Owned {
+            instance_ptr: RefCounted::new_unique(f),
         }
     }
 }
@@ -56,8 +73,30 @@ impl<T> Owned<T> {
     /// ```
     #[inline]
     pub unsafe fn new_unchecked(t: T) -> Self {
-        Self {
-            instance_ptr: RefCounted::new_unique(t),
+        unsafe { Self::new_with_unchecked(|| t) }
+    }
+
+    /// Creates a new [`Owned`] with the provided function without checking the lifetime of `T`.
+    ///
+    /// This function is identical to [`Owned::new_unchecked`] except that the value is constructed
+    /// after memory allocation.
+    ///
+    /// # Safety
+    ///
+    /// See [`Owned::new_unchecked`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Owned;
+    ///
+    /// let hello = String::from("hello");
+    /// let owned: Owned<&str> = unsafe { Owned::new_with_unchecked(|| hello.as_str()) };
+    /// ```
+    #[inline]
+    pub unsafe fn new_with_unchecked<F: FnOnce() -> T>(f: F) -> Owned<T> {
+        Owned {
+            instance_ptr: RefCounted::new_unique(f),
         }
     }
 

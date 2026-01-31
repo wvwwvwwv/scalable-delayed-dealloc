@@ -17,24 +17,26 @@ pub(super) struct RefCounted<T> {
 impl<T> RefCounted<T> {
     /// Creates a new [`RefCounted`] that allows ownership sharing.
     #[inline]
-    pub(super) fn new_shared(instance: T) -> NonNull<RefCounted<T>> {
-        let boxed = Box::new(Self {
-            instance,
+    pub(super) fn new_shared<F: FnOnce() -> T>(f: F) -> NonNull<RefCounted<T>> {
+        let mut boxed = Box::new_uninit();
+        boxed.write(Self {
+            instance: f(),
             next_or_refcnt: Link::new_shared(),
         });
-        unsafe { NonNull::new_unchecked(Box::into_raw(boxed)) }
+        unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
     }
 
     /// Creates a new [`RefCounted`] that disallows reference counting.
     ///
     /// The reference counter field is never used until the instance is retired.
     #[inline]
-    pub(super) fn new_unique(instance: T) -> NonNull<RefCounted<T>> {
-        let boxed = Box::new(Self {
-            instance,
+    pub(super) fn new_unique<F: FnOnce() -> T>(f: F) -> NonNull<RefCounted<T>> {
+        let mut boxed = Box::new_uninit();
+        boxed.write(Self {
+            instance: f(),
             next_or_refcnt: Link::new_unique(),
         });
-        unsafe { NonNull::new_unchecked(Box::into_raw(boxed)) }
+        unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
     }
 
     /// Tries to add a strong reference to the underlying instance.

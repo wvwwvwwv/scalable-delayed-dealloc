@@ -32,8 +32,25 @@ impl<T: 'static> Shared<T> {
     /// ```
     #[inline]
     pub fn new(t: T) -> Self {
-        Self {
-            instance_ptr: RefCounted::new_shared(t),
+        Self::new_with(|| t)
+    }
+
+    /// Creates a new [`Shared`] with the provided function.
+    ///
+    /// This function is identical to [`Shared::new`] except that the value is constructed after
+    /// memory allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Shared;
+    ///
+    /// let shared: Shared<String> = Shared::new_with(|| String::from("hello"));
+    /// ```
+    #[inline]
+    pub fn new_with<F: FnOnce() -> T>(f: F) -> Shared<T> {
+        Shared {
+            instance_ptr: RefCounted::new_shared(f),
         }
     }
 }
@@ -60,8 +77,32 @@ impl<T> Shared<T> {
     /// ```
     #[inline]
     pub unsafe fn new_unchecked(t: T) -> Self {
-        Self {
-            instance_ptr: RefCounted::new_shared(t),
+        unsafe { Self::new_with_unchecked(|| t) }
+    }
+
+    /// Creates a new [`Shared`] with the provided function without checking the lifetime of `T`.
+    ///
+    /// This function is identical to [`Shared::new_unchecked`] except that the value is constructed
+    /// after memory allocation.
+    ///
+    /// # Safety
+    ///
+    /// See [`Shared::new_unchecked`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Shared;
+    ///
+    /// let hello = String::from("hello");
+    /// let shared: Shared<&str> = unsafe { Shared::new_with_unchecked(|| hello.as_str()) };
+    ///
+    /// assert!(unsafe { shared.drop_in_place() });
+    /// ```
+    #[inline]
+    pub unsafe fn new_with_unchecked<F: FnOnce() -> T>(f: F) -> Shared<T> {
+        Shared {
+            instance_ptr: RefCounted::new_shared(f),
         }
     }
 

@@ -40,7 +40,7 @@ impl<T: 'static> AtomicOwned<T> {
     #[inline]
     pub fn new(t: T) -> Self {
         Self {
-            instance_ptr: AtomicPtr::new(RefCounted::new_unique(t).as_ptr()),
+            instance_ptr: AtomicPtr::new(RefCounted::new_unique(|| t).as_ptr()),
         }
     }
 }

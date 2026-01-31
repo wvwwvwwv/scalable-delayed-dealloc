@@ -1,8 +1,8 @@
 # Changelog
 
-4.5.4
+4.6.0
 
-* Minor optimization of scanning remote thread-local variables.
+* Add `{Shared, Unique}::{new_with, new_with_unchecked}`.
 
 4.5.3
 
