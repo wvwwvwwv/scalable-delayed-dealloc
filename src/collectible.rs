@@ -1,6 +1,6 @@
 use std::ptr::{self, NonNull};
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
 /// [`Collectible`] defines the memory layout for the type in order to be passed to the garbage
 /// collector.
@@ -47,8 +47,8 @@ impl Link {
     }
 
     #[inline]
-    pub(super) const fn ref_cnt(&self) -> &AtomicUsize {
-        unsafe { std::mem::transmute::<&AtomicPtr<()>, _>(&self.data.0) }
+    pub(super) const fn ref_cnt(&self) -> &AtomicPtr<()> {
+        &self.data.0
     }
 }
 

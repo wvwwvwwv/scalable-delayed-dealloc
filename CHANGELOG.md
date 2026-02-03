@@ -1,6 +1,6 @@
 # Changelog
 
-4.6.1
+4.6.1 - 4.6.2
 
 * Add support for `MIRIFLAGS="-Zmiri-strict-provenance"`.
  
