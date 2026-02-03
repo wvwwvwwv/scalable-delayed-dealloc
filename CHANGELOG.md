@@ -1,5 +1,9 @@
 # Changelog
 
+4.6.1
+
+* Add support for `MIRIFLAGS="-Zmiri-strict-provenance"`.
+ 
 4.6.0
 
 * Add `{Shared, Unique}::{new_with, new_with_unchecked}`.
@@ -109,7 +113,7 @@
 
 3.0.4
 
-* Adjust tests to be more Miri friendly.
+* Adjust tests to be more `Miri` friendly.
 
 3.0.3
 
@@ -117,7 +121,7 @@
 
 3.0.2
 
-* Make `SDD` much more friendly to Miri.
+* Make `SDD` much more friendly to `Miri`.
 
 3.0.1
 

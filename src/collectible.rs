@@ -15,7 +15,7 @@ pub(super) trait Collectible {
 /// [`Link`] implements [`Collectible`].
 #[derive(Debug, Default)]
 pub struct Link {
-    data: (AtomicUsize, AtomicPtr<usize>),
+    data: (AtomicPtr<()>, AtomicPtr<()>),
 }
 
 /// [`DeferredClosure`] implements [`Collectible`] for a closure to execute it after all the
@@ -29,40 +29,43 @@ impl Link {
     #[inline]
     pub(super) const fn new_shared() -> Self {
         Link {
-            data: (AtomicUsize::new(1), AtomicPtr::new(ptr::null_mut())),
+            data: (
+                AtomicPtr::new(ptr::without_provenance_mut(1)),
+                AtomicPtr::new(ptr::null_mut()),
+            ),
         }
     }
 
     #[inline]
     pub(super) const fn new_unique() -> Self {
         Link {
-            data: (AtomicUsize::new(0), AtomicPtr::new(ptr::null_mut())),
+            data: (
+                AtomicPtr::new(ptr::without_provenance_mut(0)),
+                AtomicPtr::new(ptr::null_mut()),
+            ),
         }
     }
 
     #[inline]
     pub(super) const fn ref_cnt(&self) -> &AtomicUsize {
-        &self.data.0
+        unsafe { std::mem::transmute::<&AtomicPtr<()>, _>(&self.data.0) }
     }
 }
 
 impl Collectible for Link {
     #[inline]
     fn next_ptr(&self) -> Option<NonNull<dyn Collectible>> {
-        let fat_ptr: (*mut usize, *mut usize) = (
-            self.data.0.load(Relaxed) as *mut usize,
-            self.data.1.load(Relaxed),
-        );
+        let fat_ptr: (*mut (), *mut ()) = (self.data.0.load(Relaxed), self.data.1.load(Relaxed));
         unsafe { std::mem::transmute(fat_ptr) }
     }
 
     #[inline]
     fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
-        let data: (*mut usize, *mut usize) = next_ptr.map_or_else(
+        let data: (*mut (), *mut ()) = next_ptr.map_or_else(
             || (ptr::null_mut(), ptr::null_mut()),
             |p| unsafe { std::mem::transmute(p) },
         );
-        self.data.0.store(data.0 as usize, Relaxed);
+        self.data.0.store(data.0, Relaxed);
         self.data.1.store(data.1, Relaxed);
     }
 }

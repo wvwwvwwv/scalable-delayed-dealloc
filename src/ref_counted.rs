@@ -12,6 +12,11 @@ use super::collector::Collector;
 pub(super) struct RefCounted<T> {
     instance: T,
     next_or_refcnt: Link,
+    /// The mutex is needed to synchronize between `try_add_ref` and `pass_to_collector` to avoid
+    /// pointer provenance issues. The warning is raised because the reference counter field is also
+    /// used as a pointer once the memory region has been passed to the garbage collector.
+    #[cfg(miri)]
+    is_retired: std::sync::Mutex<bool>,
 }
 
 impl<T> RefCounted<T> {
@@ -23,6 +28,8 @@ impl<T> RefCounted<T> {
         boxed.write(Self {
             instance: f(),
             next_or_refcnt: Link::new_shared(),
+            #[cfg(miri)]
+            is_retired: std::sync::Mutex::new(false),
         });
         unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
     }
@@ -36,6 +43,8 @@ impl<T> RefCounted<T> {
         boxed.write(Self {
             instance: f(),
             next_or_refcnt: Link::new_unique(),
+            #[cfg(miri)]
+            is_retired: std::sync::Mutex::new(false),
         });
         unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
     }
@@ -46,6 +55,10 @@ impl<T> RefCounted<T> {
     /// state of the pointer.
     #[inline]
     pub(super) fn try_add_ref(&self, order: Ordering) -> bool {
+        #[cfg(miri)]
+        if *self.is_retired.lock().unwrap() {
+            return false;
+        }
         self.ref_cnt()
             .fetch_update(
                 order,
@@ -142,6 +155,8 @@ impl<T> RefCounted<T> {
     /// Passes a pointer to [`RefCounted`] to the garbage collector.
     #[inline]
     pub(super) fn pass_to_collector(ptr: *mut Self) {
+        #[cfg(miri)]
+        let mut guard = unsafe { (*ptr).is_retired.lock().unwrap() };
         // The lifetime of the pointer is extended to `'static`; it is not illegal since the safe
         // public API does not permit to create a `RefCounted` of a non `'static` type, and those
         // that allow to do so are all unsafe methods (e.g., `{Owned, Shard}::new_unchecked`) where
@@ -153,6 +168,12 @@ impl<T> RefCounted<T> {
             )
         };
         Collector::collect(Collector::current(), ptr);
+
+        #[cfg(miri)]
+        {
+            assert!(!*guard);
+            *guard = true;
+        }
     }
 }
 
