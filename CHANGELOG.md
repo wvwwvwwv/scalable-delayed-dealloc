@@ -1,5 +1,9 @@
 # Changelog
 
+4.6.3
+
+* Accelerate memory reclamation on `{Bag, Queue, Stack}::drop`.
+
 4.6.1 - 4.6.2
 
 * Add support for `MIRIFLAGS="-Zmiri-strict-provenance"`.

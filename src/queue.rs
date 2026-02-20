@@ -534,6 +534,9 @@ impl<T> Drop for Queue<T> {
                 iter.next();
             }
         }
+        for _ in 0..4 {
+            Guard::new().accelerate();
+        }
     }
 }
 

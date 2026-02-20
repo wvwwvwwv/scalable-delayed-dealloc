@@ -315,6 +315,9 @@ impl<T, const ARRAY_LEN: usize> Drop for Bag<T, ARRAY_LEN> {
                 drop(v);
             }
         }
+        for _ in 0..4 {
+            Guard::new().accelerate();
+        }
     }
 }
 
