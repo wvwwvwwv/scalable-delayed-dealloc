@@ -174,10 +174,7 @@ impl Guard {
     /// ```
     #[inline]
     pub fn defer_execute<F: 'static + FnOnce()>(&self, f: F) {
-        Collector::collect(
-            self.collector_ptr,
-            Box::into_raw(Box::new(DeferredClosure::new(f))),
-        );
+        Collector::collect(self.collector_ptr, DeferredClosure::alloc(f));
     }
 }
 

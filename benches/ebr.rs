@@ -1,3 +1,7 @@
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+use std::{thread, time::Instant};
+
 use criterion::{Criterion, criterion_group, criterion_main};
 use sdd::Guard;
 
@@ -28,5 +32,55 @@ fn guard_superposed(c: &mut Criterion) {
     });
 }
 
-criterion_group!(ebr, guard_accelerate, guard_single, guard_superposed);
+fn guard_traversal_8(c: &mut Criterion) {
+    c.bench_function("EBR: traverse 16 collectors", |b| {
+        b.iter_custom(|n| test_traverse(16, n))
+    });
+}
+
+fn guard_traversal_64(c: &mut Criterion) {
+    c.bench_function("EBR: traverse 256 collectors", |b| {
+        b.iter_custom(|n| test_traverse(256, n))
+    });
+}
+
+fn test_traverse(n: usize, iter: u64) -> Duration {
+    let barrier = Arc::new(Barrier::new(n + 1));
+    let mut threads = Vec::with_capacity(n);
+    for _ in 0..n {
+        let barrier = barrier.clone();
+        threads.push(thread::spawn(move || {
+            let guard = Guard::new();
+            drop(guard);
+            barrier.wait();
+            barrier.wait();
+        }));
+    }
+    let guard = Guard::new();
+    drop(guard);
+    barrier.wait();
+
+    let start = Instant::now();
+    for _ in 0..iter {
+        let guard = Guard::new();
+        guard.accelerate();
+        drop(guard);
+    }
+    let elapsed = start.elapsed();
+
+    barrier.wait();
+    for t in threads {
+        assert!(t.join().is_ok());
+    }
+    elapsed
+}
+
+criterion_group!(
+    ebr,
+    guard_accelerate,
+    guard_single,
+    guard_superposed,
+    guard_traversal_8,
+    guard_traversal_64
+);
 criterion_main!(ebr);

@@ -10,9 +10,12 @@ pub(super) trait Collectible {
 
     /// Sets the next [`Collectible`] pointer.
     fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>);
+
+    /// Returns the deallocation function for the type.
+    fn dealloc_fn(&self) -> fn(*mut ());
 }
 
-/// [`Link`] implements [`Collectible`].
+/// [`Link`] defines basic linked list operations.
 #[derive(Debug, Default)]
 pub struct Link {
     data: (AtomicPtr<()>, AtomicPtr<()>),
@@ -68,16 +71,22 @@ impl Collectible for Link {
         self.data.0.store(data.0, Relaxed);
         self.data.1.store(data.1, Relaxed);
     }
+
+    #[inline]
+    fn dealloc_fn(&self) -> fn(*mut ()) {
+        |_| ()
+    }
 }
 
 impl<F: 'static + FnOnce()> DeferredClosure<F> {
-    /// Creates a new [`DeferredClosure`].
+    /// Allocates a new [`DeferredClosure`].
     #[inline]
-    pub fn new(f: F) -> Self {
-        DeferredClosure {
+    pub fn alloc(f: F) -> *mut dyn Collectible {
+        let boxed = Box::new(DeferredClosure {
             f: Some(f),
             link: Link::default(),
-        }
+        });
+        Box::into_raw(boxed)
     }
 }
 
@@ -90,6 +99,11 @@ impl<F: 'static + FnOnce()> Collectible for DeferredClosure<F> {
     #[inline]
     fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
         self.link.set_next_ptr(next_ptr);
+    }
+
+    #[inline]
+    fn dealloc_fn(&self) -> fn(*mut ()) {
+        |ptr: *mut ()| drop(unsafe { Box::from_raw(ptr.cast::<Self>()) })
     }
 }
 

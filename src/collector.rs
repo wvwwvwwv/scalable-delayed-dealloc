@@ -312,7 +312,8 @@ impl Collector {
 
                     // The `drop` below may access `self.current_instance_link`.
                     std::sync::atomic::compiler_fence(Acquire);
-                    drop(Box::from_raw(instance_ptr.as_ptr()));
+                    let dealloc_fn = (instance_ptr.as_ref()).dealloc_fn();
+                    dealloc_fn(instance_ptr.cast::<()>().as_ptr());
                     garbage_link = guard.take();
                 }
             }
@@ -335,7 +336,8 @@ impl Collector {
                 for mut link in garbage_containers {
                     while let Some(instance_ptr) = link {
                         link = (*instance_ptr.as_ptr()).next_ptr();
-                        drop(Box::from_raw(instance_ptr.as_ptr()));
+                        let dealloc_fn = (instance_ptr.as_ref()).dealloc_fn();
+                        dealloc_fn(instance_ptr.cast::<()>().as_ptr());
                     }
                 }
             }
@@ -453,7 +455,8 @@ impl Collector {
                     let mut current_collector_ptr = collector_head;
                     while !current_collector_ptr.is_null() {
                         let next_collector_ptr = (*current_collector_ptr).next_link.load(Acquire);
-                        drop(Box::from_raw(current_collector_ptr));
+                        let dealloc_fn = (*current_collector_ptr).dealloc_fn();
+                        dealloc_fn(current_collector_ptr.cast::<()>());
                         current_collector_ptr = next_collector_ptr;
                     }
                     return true;
@@ -516,6 +519,11 @@ impl Collectible for Collector {
     #[inline]
     fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
         self.link.set_next_ptr(next_ptr);
+    }
+
+    #[inline]
+    fn dealloc_fn(&self) -> fn(*mut ()) {
+        |ptr: *mut ()| drop(unsafe { Box::from_raw(ptr.cast::<Self>()) })
     }
 }
 

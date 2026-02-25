@@ -1,5 +1,9 @@
 # Changelog
 
+4.6.4
+
+* Optimize thread-local `Collector` traversal.
+
 4.6.3
 
 * Accelerate memory reclamation on `{Bag, Queue, Stack}::drop`.

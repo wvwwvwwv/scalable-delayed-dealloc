@@ -3,6 +3,8 @@ use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
 
+use crate::collectible::Collectible;
+
 use super::ref_counted::RefCounted;
 use super::{Guard, Ptr};
 
@@ -278,7 +280,8 @@ impl<T> Shared<T> {
     pub unsafe fn drop_in_place(self) -> bool {
         unsafe {
             let dropped = if (*self.instance_ptr.as_ptr()).drop_ref() {
-                drop(Box::from_raw(self.instance_ptr.as_ptr()));
+                let dealloc_fn = self.instance_ptr.as_ref().dealloc_fn();
+                dealloc_fn(self.instance_ptr.cast::<()>().as_ptr());
                 true
             } else {
                 false
