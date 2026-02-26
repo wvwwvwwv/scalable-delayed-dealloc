@@ -39,6 +39,7 @@ pub use tag::Tag;
 
 mod collectible;
 mod collector;
+mod collector_alloc;
 mod exit_guard;
 mod ref_counted;
 

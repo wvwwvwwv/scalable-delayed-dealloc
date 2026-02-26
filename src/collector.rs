@@ -1,5 +1,5 @@
 use std::cell::UnsafeCell;
-use std::ptr::{self, NonNull, addr_of_mut};
+use std::ptr::{self, NonNull, addr_of_mut, null_mut};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::fence;
@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicPtr, AtomicU8};
 use loom::sync::atomic::fence;
 
 use super::collectible::{Collectible, Link};
+use super::collector_alloc;
 use super::exit_guard::ExitGuard;
 use super::{Epoch, Tag};
 
 /// [`Collector`] is a garbage collector that reclaims thread-locally unreachable instances
 /// when they are globally unreachable.
-#[derive(Default)]
 #[repr(align(128))]
 pub(super) struct Collector {
     state: AtomicU8,
@@ -27,6 +27,7 @@ pub(super) struct Collector {
     next_instance_link: Option<NonNull<dyn Collectible>>,
     next_link: AtomicPtr<Collector>,
     link: Link,
+    slot: (u8, u8),
 }
 
 /// Data stored in a [`CollectorRoot`] is shared among [`Collector`] instances.
@@ -48,6 +49,38 @@ impl Collector {
 
     /// Represents a terminated thread state.
     const INVALID: u8 = Epoch::NUM_EPOCHS << 1;
+
+    /// Creates a new [`Collector`].
+    #[inline]
+    pub(super) const fn new() -> Collector {
+        Collector {
+            state: AtomicU8::new(0),
+            announcement: Epoch::from_u8(0),
+            next_epoch_update: 0,
+            has_garbage: false,
+            num_readers: 0,
+            previous_instance_link: None,
+            current_instance_link: None,
+            next_instance_link: None,
+            next_link: AtomicPtr::new(null_mut()),
+            link: Link::new_unique(),
+            slot: (0, 0),
+        }
+    }
+
+    /// Recycles the [`Collector`] for reuse.
+    #[inline]
+    pub(super) fn init(&mut self, slot: (u8, u8)) {
+        self.state.store(Self::INACTIVE, Relaxed);
+        self.next_epoch_update = Self::CADENCE;
+        self.slot = slot;
+    }
+
+    /// Returns the slot data.
+    #[inline]
+    pub(super) const fn slot(&self) -> (u8, u8) {
+        self.slot
+    }
 
     #[inline]
     /// Accelerates garbage collection.
@@ -247,13 +280,32 @@ impl Collector {
         })
     }
 
+    /// Clears all the garbage instances for dropping or recycling the [`Collector`].
+    pub(super) fn clear(collector_ptr: *mut Collector) {
+        unsafe {
+            loop {
+                let garbage_containers = [
+                    (*collector_ptr).previous_instance_link.take(),
+                    (*collector_ptr).current_instance_link.take(),
+                    (*collector_ptr).next_instance_link.take(),
+                ];
+                if !garbage_containers.iter().any(Option::is_some) {
+                    break;
+                }
+                let mut dealloc_fn: fn(*mut ());
+                for mut link in garbage_containers {
+                    while let Some(instance_ptr) = link {
+                        (link, dealloc_fn) = (*instance_ptr.as_ptr()).next_ptr();
+                        dealloc_fn(instance_ptr.cast::<()>().as_ptr());
+                    }
+                }
+            }
+        }
+    }
+
     /// Allocates a new [`Collector`].
     fn alloc() -> NonNull<Collector> {
-        let mut boxed = Box::new(Collector::default());
-        boxed.state.store(Self::INACTIVE, Relaxed);
-        boxed.next_epoch_update = Self::CADENCE;
-
-        let ptr = Box::into_raw(boxed);
+        let ptr = collector_alloc::alloc();
         let mut current = GLOBAL_ROOT.chain_head.load(Relaxed);
         loop {
             unsafe {
@@ -290,6 +342,7 @@ impl Collector {
             );
             if (*collector_ptr.as_ptr()).has_garbage {
                 let mut garbage_link = (*collector_ptr.as_ptr()).next_instance_link.take();
+                let mut dealloc_fn: fn(*mut ());
                 (*collector_ptr.as_ptr()).next_instance_link =
                     (*collector_ptr.as_ptr()).previous_instance_link.take();
                 (*collector_ptr.as_ptr()).previous_instance_link =
@@ -298,11 +351,11 @@ impl Collector {
                     (*collector_ptr.as_ptr()).next_instance_link.is_some()
                         || (*collector_ptr.as_ptr()).previous_instance_link.is_some();
                 while let Some(instance_ptr) = garbage_link.take() {
-                    garbage_link = (*instance_ptr.as_ptr()).next_ptr();
+                    (garbage_link, dealloc_fn) = (*instance_ptr.as_ptr()).next_ptr();
                     let mut guard = ExitGuard::new(garbage_link, |mut garbage_link| {
                         while let Some(instance_ptr) = garbage_link.take() {
                             // Something went wrong during dropping and deallocating an instance.
-                            garbage_link = (*instance_ptr.as_ptr()).next_ptr();
+                            garbage_link = (*instance_ptr.as_ptr()).next_ptr().0;
 
                             // Previous `drop_and_dealloc` may have accessed `self.current_instance_link`.
                             std::sync::atomic::compiler_fence(Acquire);
@@ -312,35 +365,11 @@ impl Collector {
 
                     // The `drop` below may access `self.current_instance_link`.
                     std::sync::atomic::compiler_fence(Acquire);
-                    let dealloc_fn = (instance_ptr.as_ref()).dealloc_fn();
                     dealloc_fn(instance_ptr.cast::<()>().as_ptr());
                     garbage_link = guard.take();
                 }
             }
             (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
-        }
-    }
-
-    /// Clears all the garbage instances for dropping the [`Collector`].
-    fn clear_for_drop(collector_ptr: *mut Collector) {
-        unsafe {
-            loop {
-                let garbage_containers = [
-                    (*collector_ptr).previous_instance_link.take(),
-                    (*collector_ptr).current_instance_link.take(),
-                    (*collector_ptr).next_instance_link.take(),
-                ];
-                if !garbage_containers.iter().any(Option::is_some) {
-                    break;
-                }
-                for mut link in garbage_containers {
-                    while let Some(instance_ptr) = link {
-                        link = (*instance_ptr.as_ptr()).next_ptr();
-                        let dealloc_fn = (instance_ptr.as_ref()).dealloc_fn();
-                        dealloc_fn(instance_ptr.cast::<()>().as_ptr());
-                    }
-                }
-            }
         }
     }
 
@@ -455,7 +484,7 @@ impl Collector {
                     let mut current_collector_ptr = collector_head;
                     while !current_collector_ptr.is_null() {
                         let next_collector_ptr = (*current_collector_ptr).next_link.load(Acquire);
-                        let dealloc_fn = (*current_collector_ptr).dealloc_fn();
+                        let dealloc_fn = (*current_collector_ptr).next_ptr().1;
                         dealloc_fn(current_collector_ptr.cast::<()>());
                         current_collector_ptr = next_collector_ptr;
                     }
@@ -506,24 +535,19 @@ impl Drop for Collector {
     #[inline]
     fn drop(&mut self) {
         let collector_ptr = addr_of_mut!(*self);
-        Self::clear_for_drop(collector_ptr);
+        Self::clear(collector_ptr);
     }
 }
 
 impl Collectible for Collector {
     #[inline]
-    fn next_ptr(&self) -> Option<NonNull<dyn Collectible>> {
-        self.link.next_ptr()
+    fn next_ptr(&self) -> (Option<NonNull<dyn Collectible>>, fn(*mut ())) {
+        (self.link.next_ptr(), collector_alloc::dealloc)
     }
 
     #[inline]
     fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
         self.link.set_next_ptr(next_ptr);
-    }
-
-    #[inline]
-    fn dealloc_fn(&self) -> fn(*mut ()) {
-        |ptr: *mut ()| drop(unsafe { Box::from_raw(ptr.cast::<Self>()) })
     }
 }
 
@@ -546,14 +570,14 @@ impl Drop for CollectorAnchor {
                     (*collector_ptr).state.fetch_or(Collector::INVALID, Release);
                 }
 
-                let mut temp_collector = Collector::default();
+                let mut temp_collector = Collector::new();
                 temp_collector.state.store(Collector::INACTIVE, Relaxed);
                 *local_collector_ptr = addr_of_mut!(temp_collector);
                 if !Collector::clear_chain() {
                     mark_scan_enforced();
                 }
 
-                Collector::clear_for_drop(addr_of_mut!(temp_collector));
+                Collector::clear(addr_of_mut!(temp_collector));
                 *local_collector_ptr = ptr::null_mut();
             });
         }

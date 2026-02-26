@@ -5,19 +5,16 @@ use std::sync::atomic::Ordering::Relaxed;
 /// [`Collectible`] defines the memory layout for the type in order to be passed to the garbage
 /// collector.
 pub(super) trait Collectible {
-    /// Returns the next [`Collectible`] pointer.
-    fn next_ptr(&self) -> Option<NonNull<dyn Collectible>>;
+    /// Returns the next [`Collectible`] pointer and its own destructor.
+    #[allow(clippy::type_complexity)]
+    fn next_ptr(&self) -> (Option<NonNull<dyn Collectible>>, fn(*mut ()));
 
     /// Sets the next [`Collectible`] pointer.
     fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>);
-
-    /// Returns the deallocation function for the type.
-    fn dealloc_fn(&self) -> fn(*mut ());
 }
 
 /// [`Link`] defines basic linked list operations.
-#[derive(Debug, Default)]
-pub struct Link {
+pub(super) struct Link {
     data: (AtomicPtr<()>, AtomicPtr<()>),
 }
 
@@ -53,28 +50,23 @@ impl Link {
     pub(super) const fn ref_cnt(&self) -> &AtomicPtr<()> {
         &self.data.0
     }
-}
 
-impl Collectible for Link {
     #[inline]
-    fn next_ptr(&self) -> Option<NonNull<dyn Collectible>> {
+    pub(super) fn next_ptr(&self) -> Option<NonNull<dyn Collectible>> {
         let fat_ptr: (*mut (), *mut ()) = (self.data.0.load(Relaxed), self.data.1.load(Relaxed));
-        unsafe { std::mem::transmute(fat_ptr) }
+        unsafe {
+            std::mem::transmute::<(*mut (), *mut ()), Option<NonNull<dyn Collectible>>>(fat_ptr)
+        }
     }
 
     #[inline]
-    fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
+    pub(super) fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
         let data: (*mut (), *mut ()) = next_ptr.map_or_else(
             || (ptr::null_mut(), ptr::null_mut()),
             |p| unsafe { std::mem::transmute(p) },
         );
         self.data.0.store(data.0, Relaxed);
         self.data.1.store(data.1, Relaxed);
-    }
-
-    #[inline]
-    fn dealloc_fn(&self) -> fn(*mut ()) {
-        |_| ()
     }
 }
 
@@ -84,7 +76,7 @@ impl<F: 'static + FnOnce()> DeferredClosure<F> {
     pub fn alloc(f: F) -> *mut dyn Collectible {
         let boxed = Box::new(DeferredClosure {
             f: Some(f),
-            link: Link::default(),
+            link: Link::new_unique(),
         });
         Box::into_raw(boxed)
     }
@@ -92,18 +84,15 @@ impl<F: 'static + FnOnce()> DeferredClosure<F> {
 
 impl<F: 'static + FnOnce()> Collectible for DeferredClosure<F> {
     #[inline]
-    fn next_ptr(&self) -> Option<NonNull<dyn Collectible>> {
-        self.link.next_ptr()
+    fn next_ptr(&self) -> (Option<NonNull<dyn Collectible>>, fn(*mut ())) {
+        (self.link.next_ptr(), |ptr: *mut ()| {
+            drop(unsafe { Box::from_raw(ptr.cast::<Self>()) });
+        })
     }
 
     #[inline]
     fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
         self.link.set_next_ptr(next_ptr);
-    }
-
-    #[inline]
-    fn dealloc_fn(&self) -> fn(*mut ()) {
-        |ptr: *mut ()| drop(unsafe { Box::from_raw(ptr.cast::<Self>()) })
     }
 }
 

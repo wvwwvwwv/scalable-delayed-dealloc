@@ -164,17 +164,14 @@ impl<T> Deref for RefCounted<T> {
 
 impl<T> Collectible for RefCounted<T> {
     #[inline]
-    fn next_ptr(&self) -> Option<NonNull<dyn Collectible>> {
-        self.next_or_refcnt.next_ptr()
+    fn next_ptr(&self) -> (Option<NonNull<dyn Collectible>>, fn(*mut ())) {
+        (self.next_or_refcnt.next_ptr(), |ptr: *mut ()| {
+            drop(unsafe { Box::from_raw(ptr.cast::<Self>()) });
+        })
     }
 
     #[inline]
     fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
         self.next_or_refcnt.set_next_ptr(next_ptr);
-    }
-
-    #[inline]
-    fn dealloc_fn(&self) -> fn(*mut ()) {
-        |ptr: *mut ()| drop(unsafe { Box::from_raw(ptr.cast::<Self>()) })
     }
 }

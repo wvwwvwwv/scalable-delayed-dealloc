@@ -280,7 +280,7 @@ impl<T> Shared<T> {
     pub unsafe fn drop_in_place(self) -> bool {
         unsafe {
             let dropped = if (*self.instance_ptr.as_ptr()).drop_ref() {
-                let dealloc_fn = self.instance_ptr.as_ref().dealloc_fn();
+                let dealloc_fn = self.instance_ptr.as_ref().next_ptr().1;
                 dealloc_fn(self.instance_ptr.cast::<()>().as_ptr());
                 true
             } else {
