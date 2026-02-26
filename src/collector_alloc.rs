@@ -1,4 +1,4 @@
-//! Memory allocator for [`Collector`](crate::collector::Collector).
+//! Memory allocator for [`Collector`].
 
 use std::mem::forget;
 use std::ptr::null_mut;
@@ -8,32 +8,30 @@ use std::sync::atomic::{AtomicPtr, AtomicUsize};
 use super::collector::Collector;
 
 /// Allocates a new [`Collector`].
+///
+/// If the global arena is full, this function will allocate a new [`Collector`] on the heap.
 #[inline]
 pub(super) fn alloc() -> *mut Collector {
-    for i in 0..ARENA_LEN {
-        let acquired_slot = GLOBAL_COLLECTOR_ARENA.0[i].acquire_slot();
+    // Try a acquire a slot in the global arena.
+    for (i, bitmap) in GLOBAL_COLLECTOR_ARENA.0.iter().enumerate() {
+        let acquired_slot = bitmap.acquire_slot();
         if acquired_slot != u8::MAX {
-            let mut ptr = GLOBAL_COLLECTOR_ARENA.1[i].load(Acquire);
-            if ptr.is_null() {
-                let new_ptr = Box::into_raw(Box::new(CollectorArena(
-                    [const { Collector::new() }; usize::BITS as usize],
-                )));
-                match GLOBAL_COLLECTOR_ARENA.1[i].compare_exchange(
-                    null_mut(),
-                    new_ptr,
-                    AcqRel,
-                    Acquire,
-                ) {
-                    Ok(_) => ptr = new_ptr,
-                    Err(actual_ptr) => {
-                        ptr = actual_ptr;
-                        unsafe {
+            let collector_arena = &GLOBAL_COLLECTOR_ARENA.1[i];
+            let mut ptr = collector_arena.load(Acquire);
+            unsafe {
+                if ptr.is_null() {
+                    // Try to allocate a new `CollectorArena`.
+                    let new_ptr = Box::into_raw(Box::new(CollectorArena(
+                        [const { Collector::new() }; usize::BITS as usize],
+                    )));
+                    match collector_arena.compare_exchange(null_mut(), new_ptr, AcqRel, Acquire) {
+                        Ok(_) => ptr = new_ptr,
+                        Err(actual_ptr) => {
+                            ptr = actual_ptr;
                             drop(Box::from_raw(new_ptr));
                         }
                     }
                 }
-            }
-            unsafe {
                 let collector = &mut (*ptr).0[acquired_slot as usize];
                 collector.init((u8::try_from(i).unwrap_or(u8::MAX), acquired_slot));
                 return collector;
@@ -71,10 +69,10 @@ pub(super) fn dealloc(ptr: *mut ()) {
 struct CollectorArena([Collector; usize::BITS as usize]);
 
 /// Bitmap representing slot occupancy.
-struct Metadata(AtomicUsize);
+struct Bitmap(AtomicUsize);
 
-impl Metadata {
-    /// Acquires a slot in the associated [`CollectorArena`].
+impl Bitmap {
+    /// Acquires a slot.
     ///
     /// Returns `u8::MAX` if there are no free slots.
     #[inline]
@@ -82,12 +80,12 @@ impl Metadata {
         let mut free_slot = 0;
         if self
             .0
-            .fetch_update(AcqRel, Acquire, |metadata| {
-                free_slot = metadata.trailing_ones();
+            .fetch_update(AcqRel, Acquire, |bitmap| {
+                free_slot = bitmap.trailing_ones();
                 if free_slot == usize::BITS {
                     None
                 } else {
-                    Some(metadata | (1_usize << free_slot))
+                    Some(bitmap | (1_usize << free_slot))
                 }
             })
             .is_ok()
@@ -99,20 +97,21 @@ impl Metadata {
 
     /// Releases the slot.
     ///
-    /// Returns `true` if the collection is empty after marking that all the slots are occupied so
-    /// that the caller is able to deallocate the corresponding [`CollectorArena`] instance.
+    /// Returns `true` if the bitmap has become empty; the bitmap is marked fully occupied instead
+    /// to prevent other threads from acquiring slots until [`Self::reset`] is called.
     #[inline]
     fn release_slot(&self, slot: u8) -> bool {
+        debug_assert!(u32::from(slot) < usize::BITS);
         let mut is_empty = false;
         let _result: bool = self
             .0
-            .fetch_update(AcqRel, Acquire, |mut metadata| {
-                metadata &= !(1usize << (slot as usize));
-                is_empty = metadata == 0;
+            .fetch_update(AcqRel, Acquire, |mut bitmap| {
+                bitmap &= !(1usize << (slot as usize));
+                is_empty = bitmap == 0;
                 if is_empty {
                     Some(usize::MAX)
                 } else {
-                    Some(metadata)
+                    Some(bitmap)
                 }
             })
             .is_ok();
@@ -122,6 +121,7 @@ impl Metadata {
     /// Resets the state.
     #[inline]
     fn reset(&self) {
+        debug_assert_eq!(self.0.load(Acquire), usize::MAX);
         self.0.store(0, Release);
     }
 }
@@ -134,7 +134,7 @@ static ARENA_LEN: usize = 32;
 /// The arena can manage up to `32 * 32` [`Collector`] instances on a 32-bit system, and `64 * 32`
 /// on a 64-bit system. The arena itself is `8 * 32` bytes on a 32-bit system and `16 * 32` bytes on
 /// a 64-bit system.
-static GLOBAL_COLLECTOR_ARENA: ([Metadata; 32], [AtomicPtr<CollectorArena>; ARENA_LEN]) = (
-    [const { Metadata(AtomicUsize::new(0)) }; ARENA_LEN],
+static GLOBAL_COLLECTOR_ARENA: ([Bitmap; 32], [AtomicPtr<CollectorArena>; ARENA_LEN]) = (
+    [const { Bitmap(AtomicUsize::new(0)) }; ARENA_LEN],
     [const { AtomicPtr::new(null_mut()) }; ARENA_LEN],
 );

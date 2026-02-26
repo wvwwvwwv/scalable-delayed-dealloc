@@ -2,7 +2,7 @@
 
 4.6.4
 
-* Optimize thread-local `Collector` traversal.
+* Optimize thread-local `Collector` traversal by using an arena allocator.
 
 4.6.3
 
