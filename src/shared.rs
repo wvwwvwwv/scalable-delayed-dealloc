@@ -3,8 +3,7 @@ use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
 
-use crate::collectible::Collectible;
-
+use super::collectible::Collectible;
 use super::ref_counted::RefCounted;
 use super::{Guard, Ptr};
 
