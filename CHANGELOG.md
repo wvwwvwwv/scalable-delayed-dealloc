@@ -1,6 +1,6 @@
 # Changelog
 
-4.6.4
+4.6.4 - 4.6.5
 
 * Optimize thread-local `Collector` traversal by using an arena allocator.
 

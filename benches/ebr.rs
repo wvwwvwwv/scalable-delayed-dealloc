@@ -72,6 +72,10 @@ fn test_traverse(n: usize, iter: u64) -> Duration {
     for t in threads {
         assert!(t.join().is_ok());
     }
+    for _ in 0..4 {
+        let guard = Guard::new();
+        guard.accelerate();
+    }
     elapsed
 }
 

@@ -12,7 +12,7 @@ use super::collector::Collector;
 /// If the global arena is full, this function will allocate a new [`Collector`] on the heap.
 #[inline]
 pub(super) fn alloc() -> *mut Collector {
-    // Try a acquire a slot in the global arena.
+    // Try to acquire a slot in the global arena.
     for (i, bitmap) in GLOBAL_COLLECTOR_ARENA.0.iter().enumerate() {
         let acquired_slot = bitmap.acquire_slot();
         if acquired_slot != u8::MAX {
