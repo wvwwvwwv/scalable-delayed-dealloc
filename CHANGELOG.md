@@ -1,6 +1,10 @@
 # Changelog
 
-4.6.4 - 4.6.5
+4.6.5
+
+* Fix a spurious error in `Queue::is_empty`.
+
+4.6.4
 
 * Optimize thread-local `Collector` traversal by using an arena allocator.
 

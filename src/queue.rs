@@ -341,7 +341,7 @@ impl<T> Queue<T> {
     /// ```
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.newest.is_null(Acquire)
+        self.peek_with(|e| e.is_none())
     }
 
     /// Returns an [`Iter`].
