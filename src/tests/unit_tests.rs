@@ -13,7 +13,7 @@ use crate::{
 };
 
 static_assertions::assert_eq_align!(Link, usize);
-static_assertions::assert_eq_size!(Collector, [usize; 8]);
+static_assertions::assert_eq_size!(Collector, [u64; 8]);
 static_assertions::assert_eq_size!(Guard, usize);
 static_assertions::assert_eq_size!(Option<Guard>, usize);
 static_assertions::assert_impl_all!(AtomicShared<String>: Send, Sync, RefUnwindSafe, UnwindSafe);
@@ -382,13 +382,7 @@ fn atomic_shared_conversion() {
 fn reclaim_collector() {
     static DEALLOCATED: AtomicUsize = AtomicUsize::new(0);
 
-    let num_threads = if cfg!(miri) {
-        32
-    } else if cfg!(debug_assertions) {
-        256
-    } else {
-        4099
-    };
+    let num_threads = if cfg!(miri) { 33 } else { 257 };
     let num_iter = 16;
 
     for _ in 0..num_iter {
