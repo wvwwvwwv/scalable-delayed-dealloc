@@ -3,14 +3,16 @@ use std::ops::Deref;
 use std::ptr::{self, NonNull, addr_of};
 use std::sync::atomic::Ordering::{self, Relaxed};
 
-use super::collectible::{Collectible, Link};
 use super::collector::Collector;
+use super::link::Link;
 
 /// [`RefCounted`] stores an instance of type `T`, and a union of a link to the next
-/// [`Collectible`] or the reference counter.
+/// garbage instance and the reference counter.
 pub(super) struct RefCounted<T> {
+    /// Instance of type `T`.
     instance: T,
-    next_or_refcnt: Link,
+    /// Link to the next garbage instance.
+    link: Link,
 }
 
 impl<T> RefCounted<T> {
@@ -21,7 +23,12 @@ impl<T> RefCounted<T> {
         let mut boxed = Box::new_uninit();
         boxed.write(Self {
             instance: f(),
-            next_or_refcnt: Link::new_shared(),
+            link: Link::new_shared(|ptr: *mut Link| unsafe {
+                let this_ptr = ptr
+                    .map_addr(|addr| addr - offset_of!(Self, link))
+                    .cast::<Self>();
+                drop(Box::from_raw(this_ptr));
+            }),
         });
         unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
     }
@@ -34,7 +41,12 @@ impl<T> RefCounted<T> {
         let mut boxed = Box::new_uninit();
         boxed.write(Self {
             instance: f(),
-            next_or_refcnt: Link::new_unique(),
+            link: Link::new_unique(|ptr: *mut Link| unsafe {
+                let this_ptr = ptr
+                    .map_addr(|addr| addr - offset_of!(Self, link))
+                    .cast::<Self>();
+                drop(Box::from_raw(this_ptr));
+            }),
         });
         unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
     }
@@ -45,7 +57,7 @@ impl<T> RefCounted<T> {
     /// state of the pointer.
     #[inline]
     pub(super) fn try_add_ref(&self, order: Ordering) -> bool {
-        self.next_or_refcnt
+        self.link
             .ref_cnt()
             .fetch_update(order, order, |r| {
                 if r.addr() & 1 == 1 {
@@ -60,7 +72,7 @@ impl<T> RefCounted<T> {
     /// Returns a mutable reference to the instance if the number of owners is `1`.
     #[inline]
     pub(super) fn get_mut_shared(&mut self) -> Option<&mut T> {
-        if self.next_or_refcnt.ref_cnt().load(Relaxed).addr() == 1 {
+        if self.link.ref_cnt().load(Relaxed).addr() == 1 {
             Some(&mut self.instance)
         } else {
             None
@@ -73,14 +85,26 @@ impl<T> RefCounted<T> {
         &mut self.instance
     }
 
+    /// Returns a reference to the [`Link`].
+    #[inline]
+    pub(super) const fn link(&self) -> &Link {
+        &self.link
+    }
+
+    /// Returns the offset value from `self` to `self.link`.
+    #[inline]
+    pub(super) const fn link_offset() -> usize {
+        offset_of!(Self, link)
+    }
+
     /// Adds a strong reference to the underlying instance.
     #[inline]
     pub(super) fn add_ref(&self) {
-        let mut current = self.next_or_refcnt.ref_cnt().load(Relaxed);
+        let mut current = self.link.ref_cnt().load(Relaxed);
         loop {
             debug_assert_eq!(current.addr() & 1, 1);
             debug_assert!(current.addr() <= usize::MAX - 2, "reference count overflow");
-            match self.next_or_refcnt.ref_cnt().compare_exchange_weak(
+            match self.link.ref_cnt().compare_exchange_weak(
                 current,
                 current.map_addr(|addr| addr + 2),
                 Relaxed,
@@ -101,10 +125,10 @@ impl<T> RefCounted<T> {
     pub(super) fn drop_ref(&self) -> bool {
         // It does not have to be a load-acquire as everything's synchronized via the global
         // epoch.
-        let mut current = self.next_or_refcnt.ref_cnt().load(Relaxed);
+        let mut current = self.link.ref_cnt().load(Relaxed);
         loop {
             debug_assert_ne!(current.addr(), 0);
-            match self.next_or_refcnt.ref_cnt().compare_exchange_weak(
+            match self.link.ref_cnt().compare_exchange_weak(
                 current,
                 current.map_addr(|addr| addr.saturating_sub(2)),
                 Relaxed,
@@ -139,17 +163,11 @@ impl<T> RefCounted<T> {
     /// Passes a pointer to [`RefCounted`] to the garbage collector.
     #[inline]
     pub(super) fn pass_to_collector(ptr: *mut Self) {
-        // The lifetime of the pointer is extended to `'static`; it is not illegal since the safe
-        // public API does not permit to create a `RefCounted` of a non `'static` type, and those
-        // that allow to do so are all unsafe methods (e.g., `{Owned, Shard}::new_unchecked`) where
-        // the doc explicitly states that the pointed-to value may be dropped at an arbitrary time.
-        #[allow(clippy::transmute_ptr_to_ptr)]
-        let ptr = unsafe {
-            std::mem::transmute::<*mut (dyn Collectible + '_), *mut (dyn Collectible + 'static)>(
-                ptr,
-            )
-        };
-        Collector::collect(Collector::current(), ptr);
+        Collector::collect(
+            Collector::current(),
+            ptr.map_addr(|addr| addr + Self::link_offset())
+                .cast::<Link>(),
+        );
     }
 }
 
@@ -159,19 +177,5 @@ impl<T> Deref for RefCounted<T> {
     #[inline]
     fn deref(&self) -> &Self::Target {
         &self.instance
-    }
-}
-
-impl<T> Collectible for RefCounted<T> {
-    #[inline]
-    fn next_ptr(&self) -> (Option<NonNull<dyn Collectible>>, fn(*mut ())) {
-        (self.next_or_refcnt.next_ptr(), |ptr: *mut ()| {
-            drop(unsafe { Box::from_raw(ptr.cast::<Self>()) });
-        })
-    }
-
-    #[inline]
-    fn set_next_ptr(&self, next_ptr: Option<NonNull<dyn Collectible>>) {
-        self.next_or_refcnt.set_next_ptr(next_ptr);
     }
 }

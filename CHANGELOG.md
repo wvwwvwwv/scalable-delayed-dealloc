@@ -1,5 +1,9 @@
 # Changelog
 
+4.6.6
+
+* Reduce the size of `Collector`: `128B` -> `64B`.
+
 4.6.5
 
 * Fix a spurious error in `Queue::is_empty`.

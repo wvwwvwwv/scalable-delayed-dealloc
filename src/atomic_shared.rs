@@ -15,7 +15,7 @@ use crate::{Guard, Ptr, Shared, Tag};
 /// on the pointer to it.
 #[derive(Debug)]
 pub struct AtomicShared<T> {
-    instance_ptr: AtomicPtr<RefCounted<T>>,
+    ptr: AtomicPtr<RefCounted<T>>,
 }
 
 /// A pair of [`Shared`] and [`Ptr`] of the same type.
@@ -40,7 +40,7 @@ impl<T: 'static> AtomicShared<T> {
     #[inline]
     pub fn new(t: T) -> Self {
         Self {
-            instance_ptr: AtomicPtr::new(RefCounted::new_shared(|| t).as_ptr()),
+            ptr: AtomicPtr::new(RefCounted::new_shared(|| t).as_ptr()),
         }
     }
 }
@@ -62,9 +62,8 @@ impl<T> AtomicShared<T> {
     pub const fn from(shared: Shared<T>) -> Self {
         let ptr = shared.underlying_ptr();
         forget(shared);
-        let instance_ptr: std::sync::atomic::AtomicPtr<RefCounted<T>> =
-            AtomicPtr::new(ptr.cast_mut());
-        Self { instance_ptr }
+        let ptr: std::sync::atomic::AtomicPtr<RefCounted<T>> = AtomicPtr::new(ptr.cast_mut());
+        Self { ptr }
     }
 
     /// Creates a new [`AtomicShared`] from a [`Shared`] of `T`.
@@ -74,9 +73,8 @@ impl<T> AtomicShared<T> {
     pub fn from(shared: Shared<T>) -> Self {
         let ptr = shared.underlying_ptr();
         forget(shared);
-        let instance_ptr: loom::sync::atomic::AtomicPtr<RefCounted<T>> =
-            AtomicPtr::new(ptr.cast_mut());
-        Self { instance_ptr }
+        let ptr: loom::sync::atomic::AtomicPtr<RefCounted<T>> = AtomicPtr::new(ptr.cast_mut());
+        Self { ptr }
     }
 
     /// Creates a null [`AtomicShared`].
@@ -92,8 +90,8 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub const fn null() -> Self {
-        let instance_ptr: std::sync::atomic::AtomicPtr<RefCounted<T>> = AtomicPtr::new(null_mut());
-        Self { instance_ptr }
+        let ptr: std::sync::atomic::AtomicPtr<RefCounted<T>> = AtomicPtr::new(null_mut());
+        Self { ptr }
     }
 
     /// Creates a null [`AtomicShared`].
@@ -101,8 +99,8 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn null() -> Self {
-        let instance_ptr: loom::sync::atomic::AtomicPtr<RefCounted<T>> = AtomicPtr::new(null_mut());
-        Self { instance_ptr }
+        let ptr: loom::sync::atomic::AtomicPtr<RefCounted<T>> = AtomicPtr::new(null_mut());
+        Self { ptr }
     }
 
     /// Returns `true` if the [`AtomicShared`] is null.
@@ -120,7 +118,7 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn is_null(&self, order: Ordering) -> bool {
-        Tag::unset_tag(self.instance_ptr.load(order)).is_null()
+        Tag::unset_tag(self.ptr.load(order)).is_null()
     }
 
     /// Loads a pointer value from the [`AtomicShared`].
@@ -139,7 +137,7 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn load<'g>(&self, order: Ordering, _guard: &'g Guard) -> Ptr<'g, T> {
-        Ptr::from(self.instance_ptr.load(order))
+        Ptr::from(self.ptr.load(order))
     }
 
     /// Stores the given value into the [`AtomicShared`] and returns the original value.
@@ -169,7 +167,7 @@ impl<T> AtomicShared<T> {
             new.1,
         )
         .cast_mut();
-        let prev = self.instance_ptr.swap(desired, order);
+        let prev = self.ptr.swap(desired, order);
         let tag = Tag::into_tag(prev);
         let prev_ptr = Tag::unset_tag(prev).cast_mut();
         forget(new);
@@ -190,7 +188,7 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn tag(&self, order: Ordering) -> Tag {
-        Tag::into_tag(self.instance_ptr.load(order))
+        Tag::into_tag(self.ptr.load(order))
     }
 
     /// Sets a new [`Tag`] if the given condition is met.
@@ -215,7 +213,7 @@ impl<T> AtomicShared<T> {
         set_order: Ordering,
         fetch_order: Ordering,
     ) -> bool {
-        self.instance_ptr
+        self.ptr
             .fetch_update(set_order, fetch_order, |ptr| {
                 if condition(Ptr::from(ptr)) {
                     Some(Tag::update_tag(ptr, tag).cast_mut())
@@ -278,7 +276,7 @@ impl<T> AtomicShared<T> {
             new.1,
         )
         .cast_mut();
-        match self.instance_ptr.compare_exchange(
+        match self.ptr.compare_exchange(
             current.as_underlying_ptr().cast_mut(),
             desired,
             success,
@@ -341,7 +339,7 @@ impl<T> AtomicShared<T> {
             new.1,
         )
         .cast_mut();
-        match self.instance_ptr.compare_exchange_weak(
+        match self.ptr.compare_exchange_weak(
             current.as_underlying_ptr().cast_mut(),
             desired,
             success,
@@ -398,12 +396,12 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn get_shared(&self, order: Ordering, _guard: &Guard) -> Option<Shared<T>> {
-        let mut ptr = Tag::unset_tag(self.instance_ptr.load(order));
+        let mut ptr = Tag::unset_tag(self.ptr.load(order));
         while !ptr.is_null() {
             if unsafe { (*ptr).try_add_ref(Acquire) } {
                 return NonNull::new(ptr.cast_mut()).map(Shared::from);
             }
-            ptr = Tag::unset_tag(self.instance_ptr.load(order));
+            ptr = Tag::unset_tag(self.ptr.load(order));
         }
         None
     }
@@ -425,7 +423,7 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn into_shared(self, order: Ordering) -> Option<Shared<T>> {
-        let ptr = self.instance_ptr.swap(null_mut(), order);
+        let ptr = self.ptr.swap(null_mut(), order);
         if let Some(underlying_ptr) = NonNull::new(Tag::unset_tag(ptr).cast_mut()) {
             return Some(Shared::from(underlying_ptr));
         }
@@ -450,8 +448,7 @@ impl<T> Default for AtomicShared<T> {
 impl<T> Drop for AtomicShared<T> {
     #[inline]
     fn drop(&mut self) {
-        if let Some(ptr) = NonNull::new(Tag::unset_tag(self.instance_ptr.load(Relaxed)).cast_mut())
-        {
+        if let Some(ptr) = NonNull::new(Tag::unset_tag(self.ptr.load(Relaxed)).cast_mut()) {
             drop(Shared::from(ptr));
         }
     }

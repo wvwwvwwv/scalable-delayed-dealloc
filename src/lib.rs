@@ -37,10 +37,10 @@ pub use stack::Stack;
 mod tag;
 pub use tag::Tag;
 
-mod collectible;
 mod collector;
 mod collector_alloc;
 mod exit_guard;
+mod link;
 mod ref_counted;
 
 /// Suspends the garbage collector of the current thread.

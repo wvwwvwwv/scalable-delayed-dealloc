@@ -9,7 +9,7 @@ use crate::{Shared, Tag};
 /// [`Ptr`] points to an instance.
 #[derive(Debug)]
 pub struct Ptr<'g, T> {
-    instance_ptr: *const RefCounted<T>,
+    ptr: *const RefCounted<T>,
     _phantom: PhantomData<&'g T>,
 }
 
@@ -27,7 +27,7 @@ impl<'g, T> Ptr<'g, T> {
     #[must_use]
     pub const fn null() -> Self {
         Self {
-            instance_ptr: ptr::null(),
+            ptr: ptr::null(),
             _phantom: PhantomData,
         }
     }
@@ -45,7 +45,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     #[must_use]
     pub fn is_null(&self) -> bool {
-        Tag::unset_tag(self.instance_ptr).is_null()
+        Tag::unset_tag(self.ptr).is_null()
     }
 
     /// Tries to create a reference to the underlying instance.
@@ -64,7 +64,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     #[must_use]
     pub fn as_ref(&self) -> Option<&'g T> {
-        let ptr = Tag::unset_tag(self.instance_ptr);
+        let ptr = Tag::unset_tag(self.ptr);
         if ptr.is_null() {
             return None;
         }
@@ -92,7 +92,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     #[must_use]
     pub const unsafe fn as_ref_unchecked(&self) -> Option<&'g T> {
-        unsafe { RefCounted::inst_ptr(self.instance_ptr).as_ref() }
+        unsafe { RefCounted::inst_ptr(self.ptr).as_ref() }
     }
 
     /// Provides a raw pointer to the instance.
@@ -113,7 +113,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     #[must_use]
     pub fn as_ptr(&self) -> *const T {
-        RefCounted::inst_ptr(Tag::unset_tag(self.instance_ptr))
+        RefCounted::inst_ptr(Tag::unset_tag(self.ptr))
     }
 
     /// Tries to create a pointer to the underlying instance without checking tag bits.
@@ -137,7 +137,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     #[must_use]
     pub const unsafe fn as_ptr_unchecked(&self) -> *const T {
-        RefCounted::inst_ptr(self.instance_ptr)
+        RefCounted::inst_ptr(self.ptr)
     }
 
     /// Returns its [`Tag`].
@@ -153,7 +153,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     #[must_use]
     pub fn tag(&self) -> Tag {
-        Tag::into_tag(self.instance_ptr)
+        Tag::into_tag(self.ptr)
     }
 
     /// Sets a [`Tag`], overwriting its existing [`Tag`].
@@ -171,8 +171,8 @@ impl<'g, T> Ptr<'g, T> {
     /// ```
     #[inline]
     pub fn set_tag(&mut self, tag: Tag) -> Tag {
-        let old_tag = Tag::into_tag(self.instance_ptr);
-        self.instance_ptr = Tag::update_tag(self.instance_ptr, tag);
+        let old_tag = Tag::into_tag(self.ptr);
+        self.ptr = Tag::update_tag(self.ptr, tag);
         old_tag
     }
 
@@ -190,8 +190,8 @@ impl<'g, T> Ptr<'g, T> {
     /// ```
     #[inline]
     pub fn unset_tag(&mut self) -> Tag {
-        let old_tag = Tag::into_tag(self.instance_ptr);
-        self.instance_ptr = Tag::unset_tag(self.instance_ptr);
+        let old_tag = Tag::into_tag(self.ptr);
+        self.ptr = Tag::unset_tag(self.ptr);
         old_tag
     }
 
@@ -211,7 +211,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     #[must_use]
     pub fn with_tag(self, tag: Tag) -> Self {
-        Self::from(Tag::update_tag(self.instance_ptr, tag))
+        Self::from(Tag::update_tag(self.ptr, tag))
     }
 
     /// Returns a copy of `self` with its [`Tag`] erased.
@@ -231,7 +231,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     #[must_use]
     pub fn without_tag(self) -> Self {
-        Self::from(Tag::unset_tag(self.instance_ptr))
+        Self::from(Tag::unset_tag(self.ptr))
     }
 
     /// Tries to convert itself into a [`Shared`].
@@ -256,7 +256,7 @@ impl<'g, T> Ptr<'g, T> {
     #[must_use]
     pub fn get_shared(self) -> Option<Shared<T>> {
         unsafe {
-            if let Some(ptr) = NonNull::new(Tag::unset_tag(self.instance_ptr).cast_mut()) {
+            if let Some(ptr) = NonNull::new(Tag::unset_tag(self.ptr).cast_mut()) {
                 if (*ptr.as_ptr()).try_add_ref(Relaxed) {
                     return Some(Shared::from(ptr));
                 }
@@ -269,7 +269,7 @@ impl<'g, T> Ptr<'g, T> {
     #[inline]
     pub(super) const fn from(ptr: *const RefCounted<T>) -> Self {
         Self {
-            instance_ptr: ptr,
+            ptr,
             _phantom: PhantomData,
         }
     }
@@ -277,7 +277,7 @@ impl<'g, T> Ptr<'g, T> {
     /// Provides a raw pointer to its [`RefCounted`].
     #[inline]
     pub(super) const fn as_underlying_ptr(self) -> *const RefCounted<T> {
-        self.instance_ptr
+        self.ptr
     }
 }
 
@@ -302,7 +302,7 @@ impl<T> Eq for Ptr<'_, T> {}
 impl<T> PartialEq for Ptr<'_, T> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.instance_ptr == other.instance_ptr
+        self.ptr == other.ptr
     }
 }
 

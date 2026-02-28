@@ -32,7 +32,7 @@ pub(super) fn alloc() -> *mut Collector {
                     }
                 }
                 let collector = &mut (*ptr).0[acquired_slot as usize];
-                collector.init((u8::try_from(i).unwrap_or(u8::MAX), acquired_slot));
+                collector.init(u8::try_from(i).unwrap_or(u8::MAX));
                 return collector;
             }
         }
@@ -40,20 +40,22 @@ pub(super) fn alloc() -> *mut Collector {
 
     // Fallback to heap
     let mut boxed = Box::new(Collector::new());
-    boxed.init((u8::MAX, u8::MAX));
+    boxed.init(u8::MAX);
     Box::into_raw(boxed)
 }
 
 /// Deallocates a [`Collector`].
-pub(super) fn dealloc(ptr: *mut ()) {
-    let mut boxed = unsafe { Box::from_raw(ptr.cast::<Collector>()) };
+pub(super) fn dealloc(ptr: *mut Collector) {
+    let mut boxed = unsafe { Box::from_raw(ptr) };
     let slot = boxed.slot();
-    if slot.0 != u8::MAX {
+    if slot != u8::MAX {
         Collector::clear(boxed.as_mut());
         forget(boxed);
-        let arena_slot = &GLOBAL_COLLECTOR_ARENA.0[slot.0 as usize];
-        if arena_slot.release_slot(slot.1) {
-            let ptr = GLOBAL_COLLECTOR_ARENA.1[slot.0 as usize].swap(null_mut(), AcqRel);
+        let arena_slot = &GLOBAL_COLLECTOR_ARENA.0[slot as usize];
+        let collector_arena = GLOBAL_COLLECTOR_ARENA.1[slot as usize].load(Acquire);
+        let collector_slot = (ptr.addr() - collector_arena.addr()) / size_of::<Collector>();
+        if arena_slot.release_slot(collector_slot) {
+            let ptr = GLOBAL_COLLECTOR_ARENA.1[slot as usize].swap(null_mut(), AcqRel);
             arena_slot.reset();
             drop(unsafe { Box::from_raw(ptr) });
         }
@@ -96,13 +98,13 @@ impl Bitmap {
     /// Returns `true` if the bitmap has become empty; the bitmap is marked fully occupied instead
     /// to prevent other threads from acquiring slots until [`Self::reset`] is called.
     #[inline]
-    fn release_slot(&self, slot: u8) -> bool {
-        debug_assert!(u32::from(slot) < usize::BITS);
+    fn release_slot(&self, slot: usize) -> bool {
+        debug_assert!(slot < usize::BITS as usize);
         let mut is_empty = false;
         let _result: bool = self
             .0
             .fetch_update(AcqRel, Acquire, |mut bitmap| {
-                bitmap &= !(1usize << (slot as usize));
+                bitmap &= !(1usize << slot);
                 is_empty = bitmap == 0;
                 if is_empty {
                     Some(usize::MAX)

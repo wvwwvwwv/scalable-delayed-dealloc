@@ -3,7 +3,7 @@ use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
 
-use super::collectible::Collectible;
+use super::link::Link;
 use super::ref_counted::RefCounted;
 use super::{Guard, Ptr};
 
@@ -12,7 +12,7 @@ use super::{Guard, Ptr};
 /// The instance is passed to the EBR garbage collector when the last strong reference is dropped.
 #[derive(Debug)]
 pub struct Shared<T> {
-    instance_ptr: NonNull<RefCounted<T>>,
+    ptr: NonNull<RefCounted<T>>,
 }
 
 impl<T: 'static> Shared<T> {
@@ -51,7 +51,7 @@ impl<T: 'static> Shared<T> {
     #[inline]
     pub fn new_with<F: FnOnce() -> T>(f: F) -> Shared<T> {
         Shared {
-            instance_ptr: RefCounted::new_shared(f),
+            ptr: RefCounted::new_shared(f),
         }
     }
 }
@@ -103,7 +103,7 @@ impl<T> Shared<T> {
     #[inline]
     pub unsafe fn new_with_unchecked<F: FnOnce() -> T>(f: F) -> Shared<T> {
         Shared {
-            instance_ptr: RefCounted::new_shared(f),
+            ptr: RefCounted::new_shared(f),
         }
     }
 
@@ -124,7 +124,7 @@ impl<T> Shared<T> {
     #[inline]
     #[must_use]
     pub const fn get_guarded_ptr<'g>(&self, _guard: &'g Guard) -> Ptr<'g, T> {
-        Ptr::from(self.instance_ptr.as_ptr())
+        Ptr::from(self.ptr.as_ptr())
     }
 
     /// Returns a reference to the instance that may live as long as the supplied [`Guard`].
@@ -144,7 +144,7 @@ impl<T> Shared<T> {
     #[inline]
     #[must_use]
     pub const fn get_guarded_ref<'g>(&self, _guard: &'g Guard) -> &'g T {
-        unsafe { RefCounted::inst_non_null_ptr(self.instance_ptr).as_ref() }
+        unsafe { RefCounted::inst_non_null_ptr(self.ptr).as_ref() }
     }
 
     /// Returns a mutable reference to the instance if the [`Shared`] is holding the only strong
@@ -168,12 +168,7 @@ impl<T> Shared<T> {
     /// ```
     #[inline]
     pub unsafe fn get_mut(&mut self) -> Option<&mut T> {
-        unsafe {
-            self.instance_ptr
-                .as_ptr()
-                .as_mut()
-                .and_then(|r| r.get_mut_shared())
-        }
+        unsafe { self.ptr.as_ptr().as_mut().and_then(|r| r.get_mut_shared()) }
     }
 
     /// Provides a raw pointer to the instance.
@@ -192,7 +187,7 @@ impl<T> Shared<T> {
     #[inline]
     #[must_use]
     pub const fn as_ptr(&self) -> *const T {
-        RefCounted::inst_non_null_ptr(self.instance_ptr).as_ptr()
+        RefCounted::inst_non_null_ptr(self.ptr).as_ptr()
     }
 
     /// Provides a raw non-null pointer to the instance.
@@ -211,7 +206,7 @@ impl<T> Shared<T> {
     #[inline]
     #[must_use]
     pub const fn as_non_null_ptr(&self) -> NonNull<T> {
-        RefCounted::inst_non_null_ptr(self.instance_ptr)
+        RefCounted::inst_non_null_ptr(self.ptr)
     }
 
     /// Releases the strong reference by passing `self` to the given [`Guard`].
@@ -231,8 +226,8 @@ impl<T> Shared<T> {
     #[inline]
     #[must_use]
     pub fn release(self) -> bool {
-        let released = if unsafe { (*self.instance_ptr.as_ptr()).drop_ref() } {
-            RefCounted::pass_to_collector(self.instance_ptr.as_ptr());
+        let released = if unsafe { (*self.ptr.as_ptr()).drop_ref() } {
+            RefCounted::pass_to_collector(self.ptr.as_ptr());
             true
         } else {
             false
@@ -278,9 +273,14 @@ impl<T> Shared<T> {
     #[must_use]
     pub unsafe fn drop_in_place(self) -> bool {
         unsafe {
-            let dropped = if (*self.instance_ptr.as_ptr()).drop_ref() {
-                let dealloc_fn = self.instance_ptr.as_ref().next_ptr().1;
-                dealloc_fn(self.instance_ptr.cast::<()>().as_ptr());
+            let dropped = if (*self.ptr.as_ptr()).drop_ref() {
+                let dealloc_fn = self.ptr.as_ref().link().drop_fn();
+                dealloc_fn(
+                    self.ptr
+                        .cast::<Link>()
+                        .as_ptr()
+                        .map_addr(|addr| addr + RefCounted::<T>::link_offset()),
+                );
                 true
             } else {
                 false
@@ -293,30 +293,28 @@ impl<T> Shared<T> {
     /// Creates a new [`Shared`] from the given pointer.
     #[inline]
     pub(super) const fn from(ptr: NonNull<RefCounted<T>>) -> Self {
-        Self { instance_ptr: ptr }
+        Self { ptr }
     }
 
     /// Returns a pointer to the [`RefCounted`].
     #[inline]
     pub(super) const fn underlying_ptr(&self) -> *const RefCounted<T> {
-        self.instance_ptr.as_ptr()
+        self.ptr.as_ptr()
     }
 }
 
 impl<T> AsRef<T> for Shared<T> {
     #[inline]
     fn as_ref(&self) -> &T {
-        unsafe { &*self.instance_ptr.as_ptr() }
+        unsafe { &*self.ptr.as_ptr() }
     }
 }
 
 impl<T> Clone for Shared<T> {
     #[inline]
     fn clone(&self) -> Self {
-        unsafe { (*self.instance_ptr.as_ptr()).add_ref() }
-        Self {
-            instance_ptr: self.instance_ptr,
-        }
+        unsafe { (*self.ptr.as_ptr()).add_ref() }
+        Self { ptr: self.ptr }
     }
 }
 
@@ -332,8 +330,8 @@ impl<T> Deref for Shared<T> {
 impl<T> Drop for Shared<T> {
     #[inline]
     fn drop(&mut self) {
-        if unsafe { (*self.instance_ptr.as_ptr()).drop_ref() } {
-            RefCounted::pass_to_collector(self.instance_ptr.as_ptr());
+        if unsafe { (*self.ptr.as_ptr()).drop_ref() } {
+            RefCounted::pass_to_collector(self.ptr.as_ptr());
         }
     }
 }

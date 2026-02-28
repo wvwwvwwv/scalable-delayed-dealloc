@@ -2,8 +2,8 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 
 use super::Epoch;
-use super::collectible::DeferredClosure;
 use super::collector::Collector;
+use super::link::DeferredClosure;
 
 /// [`Guard`] allows the user to read [`AtomicShared`](super::AtomicShared) and keeps the
 /// underlying instance pinned to the thread.

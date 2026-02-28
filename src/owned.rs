@@ -3,7 +3,7 @@ use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
 
-use super::collectible::Collectible;
+use super::link::Link;
 use super::ref_counted::RefCounted;
 use super::{Guard, Ptr};
 
@@ -12,7 +12,7 @@ use super::{Guard, Ptr};
 /// The instance is passed to the `EBR` garbage collector when the [`Owned`] is dropped.
 #[derive(Debug)]
 pub struct Owned<T> {
-    instance_ptr: NonNull<RefCounted<T>>,
+    ptr: NonNull<RefCounted<T>>,
 }
 
 impl<T: 'static> Owned<T> {
@@ -51,7 +51,7 @@ impl<T: 'static> Owned<T> {
     #[inline]
     pub fn new_with<F: FnOnce() -> T>(f: F) -> Owned<T> {
         Owned {
-            instance_ptr: RefCounted::new_unique(f),
+            ptr: RefCounted::new_unique(f),
         }
     }
 }
@@ -97,7 +97,7 @@ impl<T> Owned<T> {
     #[inline]
     pub unsafe fn new_with_unchecked<F: FnOnce() -> T>(f: F) -> Owned<T> {
         Owned {
-            instance_ptr: RefCounted::new_unique(f),
+            ptr: RefCounted::new_unique(f),
         }
     }
 
@@ -118,7 +118,7 @@ impl<T> Owned<T> {
     #[inline]
     #[must_use]
     pub const fn get_guarded_ptr<'g>(&self, _guard: &'g Guard) -> Ptr<'g, T> {
-        Ptr::from(self.instance_ptr.as_ptr())
+        Ptr::from(self.ptr.as_ptr())
     }
 
     /// Returns a reference to the instance that may live as long as the supplied [`Guard`].
@@ -138,7 +138,7 @@ impl<T> Owned<T> {
     #[inline]
     #[must_use]
     pub const fn get_guarded_ref<'g>(&self, _guard: &'g Guard) -> &'g T {
-        unsafe { RefCounted::inst_non_null_ptr(self.instance_ptr).as_ref() }
+        unsafe { RefCounted::inst_non_null_ptr(self.ptr).as_ref() }
     }
 
     /// Returns a mutable reference to the instance.
@@ -160,7 +160,7 @@ impl<T> Owned<T> {
     /// ```
     #[inline]
     pub const unsafe fn get_mut(&mut self) -> &mut T {
-        unsafe { (*self.instance_ptr.as_ptr()).get_mut_unique() }
+        unsafe { (*self.ptr.as_ptr()).get_mut_unique() }
     }
 
     /// Provides a raw pointer to the instance.
@@ -177,7 +177,7 @@ impl<T> Owned<T> {
     #[inline]
     #[must_use]
     pub const fn as_ptr(&self) -> *const T {
-        RefCounted::inst_non_null_ptr(self.instance_ptr).as_ptr()
+        RefCounted::inst_non_null_ptr(self.ptr).as_ptr()
     }
 
     /// Provides a raw non-null pointer to the instance.
@@ -194,7 +194,7 @@ impl<T> Owned<T> {
     #[inline]
     #[must_use]
     pub const fn as_non_null_ptr(&self) -> NonNull<T> {
-        RefCounted::inst_non_null_ptr(self.instance_ptr)
+        RefCounted::inst_non_null_ptr(self.ptr)
     }
 
     /// Drops the instance immediately.
@@ -230,8 +230,13 @@ impl<T> Owned<T> {
     #[inline]
     pub unsafe fn drop_in_place(self) {
         unsafe {
-            let dealloc_fn = self.instance_ptr.as_ref().next_ptr().1;
-            dealloc_fn(self.instance_ptr.cast::<()>().as_ptr());
+            let dealloc_fn = self.ptr.as_ref().link().drop_fn();
+            dealloc_fn(
+                self.ptr
+                    .cast::<Link>()
+                    .as_ptr()
+                    .map_addr(|addr| addr + RefCounted::<T>::link_offset()),
+            );
         }
         forget(self);
     }
@@ -239,20 +244,20 @@ impl<T> Owned<T> {
     /// Creates a new [`Owned`] from the given pointer.
     #[inline]
     pub(super) const fn from(ptr: NonNull<RefCounted<T>>) -> Self {
-        Self { instance_ptr: ptr }
+        Self { ptr }
     }
 
     /// Returns a pointer to the [`RefCounted`].
     #[inline]
     pub(super) const fn underlying_ptr(&self) -> *const RefCounted<T> {
-        self.instance_ptr.as_ptr()
+        self.ptr.as_ptr()
     }
 }
 
 impl<T> AsRef<T> for Owned<T> {
     #[inline]
     fn as_ref(&self) -> &T {
-        unsafe { &*self.instance_ptr.as_ptr() }
+        unsafe { &*self.ptr.as_ptr() }
     }
 }
 
@@ -268,7 +273,7 @@ impl<T> Deref for Owned<T> {
 impl<T> Drop for Owned<T> {
     #[inline]
     fn drop(&mut self) {
-        RefCounted::pass_to_collector(self.instance_ptr.as_ptr());
+        RefCounted::pass_to_collector(self.ptr.as_ptr());
     }
 }
 

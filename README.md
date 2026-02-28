@@ -85,7 +85,7 @@ suspend();
 
 ## Memory Overhead
 
-Retired instances are stored in intrusive queues in thread-local storage, and therefore, additional space for `Option<NonNull<dyn Collectible>>` is allocated per instance.
+Retired instances are stored in intrusive queues in thread-local storage, and therefore, additional space for `(AtomicPtr<()> /* next */, fn(*mut ()) /* drop */)` is allocated per instance.
 
 ## Performance
 

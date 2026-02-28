@@ -7,10 +7,13 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use crate::collector::Collector;
+use crate::link::Link;
 use crate::{
     AtomicOwned, AtomicShared, Bag, Guard, Owned, Ptr, Queue, Shared, Stack, Tag, bag, suspend,
 };
 
+static_assertions::assert_eq_align!(Link, usize);
+static_assertions::assert_eq_size!(Collector, [usize; 8]);
 static_assertions::assert_eq_size!(Guard, usize);
 static_assertions::assert_eq_size!(Option<Guard>, usize);
 static_assertions::assert_impl_all!(AtomicShared<String>: Send, Sync, RefUnwindSafe, UnwindSafe);
@@ -379,8 +382,14 @@ fn atomic_shared_conversion() {
 fn reclaim_collector() {
     static DEALLOCATED: AtomicUsize = AtomicUsize::new(0);
 
-    let num_threads = 16;
-    let num_iter = 32;
+    let num_threads = if cfg!(miri) {
+        32
+    } else if cfg!(debug_assertions) {
+        256
+    } else {
+        4099
+    };
+    let num_iter = 16;
 
     for _ in 0..num_iter {
         assert!(suspend());

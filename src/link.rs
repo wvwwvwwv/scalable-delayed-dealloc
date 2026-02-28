@@ -1,0 +1,91 @@
+use std::mem::{ManuallyDrop, offset_of};
+use std::ptr;
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering::Acquire;
+use std::sync::atomic::Ordering::Release;
+
+/// [`Link`] defines basic linked list operations.
+pub(super) struct Link {
+    /// Next [`Link`] pointer or reference counter.
+    pub(super) next_or_ref: AtomicPtr<()>,
+    /// Function to drop the owner.
+    drop_fn: fn(*mut Link),
+}
+
+/// [`DeferredClosure`] invokes the supplied closure at its drop method.
+pub(super) struct DeferredClosure<F: 'static + FnOnce()> {
+    f: ManuallyDrop<F>,
+    link: Link,
+}
+
+impl Link {
+    /// Creates a new shared [`Link`].
+    #[inline]
+    pub(super) const fn new_shared(drop_fn: fn(*mut Link)) -> Self {
+        Link {
+            next_or_ref: AtomicPtr::new(ptr::without_provenance_mut(1)),
+            drop_fn,
+        }
+    }
+
+    /// Creates a new unique [`Link`].
+    #[inline]
+    pub(super) const fn new_unique(drop_fn: fn(*mut Link)) -> Self {
+        Link {
+            next_or_ref: AtomicPtr::new(ptr::without_provenance_mut(0)),
+            drop_fn,
+        }
+    }
+
+    /// Returns a reference to the reference counter.
+    #[inline]
+    pub(super) const fn ref_cnt(&self) -> &AtomicPtr<()> {
+        &self.next_or_ref
+    }
+
+    /// Returns the drop function.
+    #[inline]
+    pub(super) const fn drop_fn(&self) -> fn(*mut Link) {
+        self.drop_fn
+    }
+
+    /// Returns the next pointer.
+    #[inline]
+    pub(super) fn next_ptr(&self) -> *mut Link {
+        self.next_or_ref.load(Acquire).cast::<Link>()
+    }
+
+    /// Sets the next pointer.
+    #[inline]
+    pub(super) fn set_next_ptr(&self, next_ptr: *mut Link) {
+        self.next_or_ref.store(next_ptr.cast::<()>(), Release);
+    }
+}
+
+impl<F: 'static + FnOnce()> DeferredClosure<F> {
+    /// Allocates a new [`DeferredClosure`].
+    #[inline]
+    pub fn alloc(f: F) -> *mut Link {
+        let boxed = Box::new(DeferredClosure {
+            f: ManuallyDrop::new(f),
+            link: Link::new_unique(|ptr: *mut Link| unsafe {
+                let this_ptr = ptr
+                    .map_addr(|addr| addr - offset_of!(Self, link))
+                    .cast::<Self>();
+                drop(Box::from_raw(this_ptr));
+            }),
+        });
+        Box::into_raw(boxed)
+            .map_addr(|addr| addr + offset_of!(Self, link))
+            .cast::<Link>()
+    }
+}
+
+impl<F: 'static + FnOnce()> Drop for DeferredClosure<F> {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe {
+            ManuallyDrop::take(&mut self.f)();
+        }
+    }
+}
