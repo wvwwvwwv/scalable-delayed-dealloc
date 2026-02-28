@@ -13,7 +13,7 @@ use crate::{
 };
 
 static_assertions::assert_eq_align!(Link, usize);
-static_assertions::assert_eq_size!(Collector, [u64; 8]);
+static_assertions::assert_eq_size!(Collector, [u64; 16]);
 static_assertions::assert_eq_size!(Guard, usize);
 static_assertions::assert_eq_size!(Option<Guard>, usize);
 static_assertions::assert_impl_all!(AtomicShared<String>: Send, Sync, RefUnwindSafe, UnwindSafe);

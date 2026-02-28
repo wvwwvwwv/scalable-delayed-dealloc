@@ -1,8 +1,8 @@
 # Changelog
 
-4.6.6
+4.6.6 - 4.6.7
 
-* Reduce the size of `Collector`: `128B` -> `64B`.
+* Minor code refactoring for [`#6`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/6).
 
 4.6.5
 
