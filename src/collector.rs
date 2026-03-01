@@ -20,6 +20,8 @@ use super::{Epoch, Tag};
 pub(super) struct Collector {
     /// Its state.
     state: AtomicU8,
+    /// Its announcement of the epoch value for other threads.
+    announcement: Epoch,
     /// Number of operations to trigger an attempt to update the global epoch.
     ///
     /// `u8::MAX` denotes that all the garbage queues are empty.
@@ -63,6 +65,7 @@ impl Collector {
     pub(super) const fn new() -> Collector {
         Collector {
             state: AtomicU8::new(0),
+            announcement: Epoch::from_u8(0),
             next_epoch_update: 0,
             arena_slot: 0,
             num_readers: 0,
@@ -78,14 +81,14 @@ impl Collector {
 
     /// Recycles the [`Collector`] for reuse.
     #[inline]
-    pub(super) fn init(&mut self, slot: u8) {
+    pub(super) fn init(&mut self, arena_slot: u8) {
         debug_assert!(self.prev_garbage_queue.is_null());
         debug_assert!(self.current_garbage_queue.is_null());
         debug_assert!(self.next_garbage_queue.is_null());
 
         self.state.store(Self::INACTIVE, Relaxed);
         self.next_epoch_update = u8::MAX;
-        self.arena_slot = slot;
+        self.arena_slot = arena_slot;
     }
 
     /// Returns the slot data.
@@ -135,8 +138,6 @@ impl Collector {
                 // The epoch value can be any number between the last time a guard was created in
                 // the thread and the most recent value of `GLOBAL_TOOR.epoch`.
                 let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
-                let known_epoch =
-                    (*collector_ptr.as_ptr()).state.load(Relaxed) & (Epoch::NUM_EPOCHS - 1);
 
                 // Every epoch update, pointer loading, memory retirement, and memory
                 // reclamation event is always placed between a pair `SeqCst` memory barrier events
@@ -170,7 +171,8 @@ impl Collector {
                         .state
                         .swap(new_epoch.into(), SeqCst);
                 }
-                if known_epoch != u8::from(new_epoch) {
+                if (*collector_ptr.as_ptr()).announcement != new_epoch {
+                    (*collector_ptr.as_ptr()).announcement = new_epoch;
                     let exit_guard = ExitGuard::new((), |()| {
                         Self::end_guard(collector_ptr);
                     });
@@ -198,6 +200,11 @@ impl Collector {
                 (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
                 0
             );
+            debug_assert_eq!(
+                (*collector_ptr.as_ptr()).state.load(Relaxed),
+                u8::from((*collector_ptr.as_ptr()).announcement)
+            );
+
             if (*collector_ptr.as_ptr()).num_readers == 1 {
                 (*collector_ptr.as_ptr()).num_readers = 0;
                 if (*collector_ptr.as_ptr()).next_epoch_update == 0 {
@@ -211,10 +218,10 @@ impl Collector {
 
                 // `Release` is needed to prevent any previous load operations in this thread from
                 // passing through.
-                let state = (*collector_ptr.as_ptr()).state.load(Relaxed);
-                (*collector_ptr.as_ptr())
-                    .state
-                    .store(state | Self::INACTIVE, Release);
+                (*collector_ptr.as_ptr()).state.store(
+                    u8::from((*collector_ptr.as_ptr()).announcement) | Self::INACTIVE,
+                    Release,
+                );
             } else {
                 (*collector_ptr.as_ptr()).num_readers -= 1;
             }
@@ -350,6 +357,10 @@ impl Collector {
                 (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
                 0
             );
+            debug_assert_eq!(
+                (*collector_ptr.as_ptr()).state.load(Relaxed),
+                u8::from((*collector_ptr.as_ptr()).announcement)
+            );
             let mut link = (*collector_ptr.as_ptr()).next_garbage_queue;
             (*collector_ptr.as_ptr()).next_garbage_queue =
                 (*collector_ptr.as_ptr()).prev_garbage_queue;
@@ -395,6 +406,11 @@ impl Collector {
                 (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INVALID,
                 0
             );
+
+            if u8::from((*collector_ptr.as_ptr()).announcement) != GLOBAL_ROOT.epoch.load(Relaxed) {
+                // No need for further processing if the announcement is not up-to-date.
+                return;
+            }
 
             // Only one thread that acquires the chain lock is allowed to scan the thread-local
             // collectors.

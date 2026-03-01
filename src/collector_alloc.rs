@@ -12,10 +12,10 @@ use super::collector::Collector;
 /// If the global arena is full, this function will allocate a new [`Collector`] on the heap.
 pub(super) fn alloc() -> *mut Collector {
     // Try to acquire a slot in the global arena.
-    for (i, bitmap) in GLOBAL_COLLECTOR_ARENA.0.iter().enumerate() {
+    for (arena_slot, bitmap) in GLOBAL_COLLECTOR_ARENA.0.iter().enumerate() {
         let acquired_slot = bitmap.acquire_slot();
         if acquired_slot != u8::MAX {
-            let collector_arena = &GLOBAL_COLLECTOR_ARENA.1[i];
+            let collector_arena = &GLOBAL_COLLECTOR_ARENA.1[arena_slot];
             let mut ptr = collector_arena.load(Acquire);
             unsafe {
                 if ptr.is_null() {
@@ -32,7 +32,7 @@ pub(super) fn alloc() -> *mut Collector {
                     }
                 }
                 let collector = &mut (*ptr).0[acquired_slot as usize];
-                collector.init(u8::try_from(i).unwrap_or(u8::MAX));
+                collector.init(u8::try_from(arena_slot).unwrap_or(u8::MAX));
                 return collector;
             }
         }
