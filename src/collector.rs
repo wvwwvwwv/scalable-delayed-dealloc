@@ -173,11 +173,13 @@ impl Collector {
                 }
                 if (*collector_ptr.as_ptr()).announcement != new_epoch {
                     (*collector_ptr.as_ptr()).announcement = new_epoch;
-                    let exit_guard = ExitGuard::new((), |()| {
-                        Self::end_guard(collector_ptr);
-                    });
-                    Collector::epoch_updated(collector_ptr);
-                    exit_guard.forget();
+                    if (*collector_ptr.as_ptr()).next_epoch_update != u8::MAX {
+                        let exit_guard = ExitGuard::new((), |()| {
+                            Self::end_guard(collector_ptr);
+                        });
+                        Collector::epoch_updated(collector_ptr);
+                        exit_guard.forget();
+                    }
                 }
             } else {
                 debug_assert_eq!(
