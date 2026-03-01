@@ -1,6 +1,6 @@
 use std::mem::offset_of;
 use std::ops::Deref;
-use std::ptr::{self, NonNull, addr_of};
+use std::ptr::NonNull;
 use std::sync::atomic::Ordering::{self, Relaxed};
 
 use super::collector::Collector;
@@ -136,18 +136,13 @@ impl<T> RefCounted<T> {
     /// Returns a pointer to the instance.
     #[inline]
     pub(super) const fn inst_ptr(self_ptr: *const Self) -> *const T {
-        if self_ptr.is_null() {
-            ptr::null()
-        } else {
-            unsafe { addr_of!((*self_ptr).instance) }
-        }
+        self_ptr.cast::<T>()
     }
 
     /// Returns a non-null pointer to the instance.
     #[inline]
     pub(super) const fn inst_non_null_ptr(self_ptr: NonNull<Self>) -> NonNull<T> {
-        let offset = offset_of!(Self, instance);
-        unsafe { self_ptr.cast::<u8>().add(offset).cast::<T>() }
+        self_ptr.cast::<T>()
     }
 
     /// Passes a pointer to [`RefCounted`] to the garbage collector.
