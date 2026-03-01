@@ -20,14 +20,12 @@ use super::{Epoch, Tag};
 pub(super) struct Collector {
     /// Its state.
     state: AtomicU8,
-    /// Its announcement of the epoch value for other threads.
-    announcement: Epoch,
     /// Number of operations to trigger an attempt to update the global epoch.
     ///
     /// `u8::MAX` denotes that all the garbage queues are empty.
     next_epoch_update: u8,
     /// Slot in the arena allocator.
-    slot: u8,
+    arena_slot: u8,
     /// Number of active readers.
     num_readers: u32,
     /// Previous garbage queue.
@@ -65,18 +63,14 @@ impl Collector {
     pub(super) const fn new() -> Collector {
         Collector {
             state: AtomicU8::new(0),
-            announcement: Epoch::from_u8(0),
             next_epoch_update: 0,
-            slot: 0,
+            arena_slot: 0,
             num_readers: 0,
             prev_garbage_queue: null_mut(),
             current_garbage_queue: null_mut(),
             next_garbage_queue: null_mut(),
             link: Link::new_unique(|ptr: *mut Link| {
-                #[allow(clippy::cast_ptr_alignment)]
-                let this_ptr = ptr
-                    .map_addr(|addr| addr - offset_of!(Self, link))
-                    .cast::<Self>();
+                let this_ptr = Link::cast::<Self>(ptr, offset_of!(Self, link));
                 collector_alloc::dealloc(this_ptr);
             }),
         }
@@ -85,15 +79,19 @@ impl Collector {
     /// Recycles the [`Collector`] for reuse.
     #[inline]
     pub(super) fn init(&mut self, slot: u8) {
+        debug_assert!(self.prev_garbage_queue.is_null());
+        debug_assert!(self.current_garbage_queue.is_null());
+        debug_assert!(self.next_garbage_queue.is_null());
+
         self.state.store(Self::INACTIVE, Relaxed);
         self.next_epoch_update = u8::MAX;
-        self.slot = slot;
+        self.arena_slot = slot;
     }
 
     /// Returns the slot data.
     #[inline]
     pub(super) const fn slot(&self) -> u8 {
-        self.slot
+        self.arena_slot
     }
 
     #[inline]
@@ -137,6 +135,8 @@ impl Collector {
                 // The epoch value can be any number between the last time a guard was created in
                 // the thread and the most recent value of `GLOBAL_TOOR.epoch`.
                 let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
+                let known_epoch =
+                    (*collector_ptr.as_ptr()).state.load(Relaxed) & (Epoch::NUM_EPOCHS - 1);
 
                 // Every epoch update, pointer loading, memory retirement, and memory
                 // reclamation event is always placed between a pair `SeqCst` memory barrier events
@@ -170,8 +170,7 @@ impl Collector {
                         .state
                         .swap(new_epoch.into(), SeqCst);
                 }
-                if (*collector_ptr.as_ptr()).announcement != new_epoch {
-                    (*collector_ptr.as_ptr()).announcement = new_epoch;
+                if known_epoch != u8::from(new_epoch) {
                     let exit_guard = ExitGuard::new((), |()| {
                         Self::end_guard(collector_ptr);
                     });
@@ -199,11 +198,6 @@ impl Collector {
                 (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
                 0
             );
-            debug_assert_eq!(
-                (*collector_ptr.as_ptr()).state.load(Relaxed),
-                u8::from((*collector_ptr.as_ptr()).announcement)
-            );
-
             if (*collector_ptr.as_ptr()).num_readers == 1 {
                 (*collector_ptr.as_ptr()).num_readers = 0;
                 if (*collector_ptr.as_ptr()).next_epoch_update == 0 {
@@ -217,10 +211,10 @@ impl Collector {
 
                 // `Release` is needed to prevent any previous load operations in this thread from
                 // passing through.
-                (*collector_ptr.as_ptr()).state.store(
-                    u8::from((*collector_ptr.as_ptr()).announcement) | Self::INACTIVE,
-                    Release,
-                );
+                let state = (*collector_ptr.as_ptr()).state.load(Relaxed);
+                (*collector_ptr.as_ptr())
+                    .state
+                    .store(state | Self::INACTIVE, Release);
             } else {
                 (*collector_ptr.as_ptr()).num_readers -= 1;
             }
@@ -263,7 +257,7 @@ impl Collector {
     #[inline]
     pub(super) fn collect(collector_ptr: NonNull<Collector>, ptr: *mut Link) {
         unsafe {
-            (*ptr).set_next_ptr((*collector_ptr.as_ptr()).current_garbage_queue);
+            (*ptr).set_next_ptr((*collector_ptr.as_ptr()).current_garbage_queue, Relaxed);
             (*collector_ptr.as_ptr()).current_garbage_queue = ptr;
             Self::set_has_garbage(collector_ptr);
         }
@@ -314,7 +308,7 @@ impl Collector {
                 for mut link in garbage_queues {
                     while !link.is_null() {
                         dealloc_fn = (*link).drop_fn();
-                        let next_link = (*link).next_ptr();
+                        let next_link = (*link).next_ptr(Relaxed);
                         dealloc_fn(link);
                         link = next_link;
                     }
@@ -331,8 +325,7 @@ impl Collector {
             unsafe {
                 (*ptr)
                     .link
-                    .next_or_ref
-                    .store(Tag::unset_tag(current).cast_mut().cast::<()>(), Relaxed);
+                    .set_next_ptr(Tag::unset_tag(current).cast_mut().cast::<Link>(), Relaxed);
             }
 
             // It keeps the tag intact.
@@ -357,10 +350,6 @@ impl Collector {
                 (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
                 0
             );
-            debug_assert_eq!(
-                (*collector_ptr.as_ptr()).state.load(Relaxed),
-                u8::from((*collector_ptr.as_ptr()).announcement)
-            );
             let mut link = (*collector_ptr.as_ptr()).next_garbage_queue;
             (*collector_ptr.as_ptr()).next_garbage_queue =
                 (*collector_ptr.as_ptr()).prev_garbage_queue;
@@ -370,11 +359,11 @@ impl Collector {
             let mut dealloc_fn: fn(*mut Link);
             while !link.is_null() {
                 dealloc_fn = (*link).drop_fn();
-                let next_link = (*link).next_ptr();
+                let next_link = (*link).next_ptr(Relaxed);
                 let guard = ExitGuard::new(next_link, |mut link| {
                     while !link.is_null() {
                         // Something went wrong during dropping and deallocating an instance.
-                        let next_link = (*link).next_ptr();
+                        let next_link = (*link).next_ptr(Relaxed);
 
                         // Previous `drop_and_dealloc` may have accessed `self.current_instance_link`.
                         std::sync::atomic::compiler_fence(Acquire);
@@ -407,11 +396,6 @@ impl Collector {
                 0
             );
 
-            if u8::from((*collector_ptr.as_ptr()).announcement) != GLOBAL_ROOT.epoch.load(Relaxed) {
-                // No need for further processing if the announcement is not up-to-date.
-                return;
-            }
-
             // Only one thread that acquires the chain lock is allowed to scan the thread-local
             // collectors.
             let lock_result = Self::lock_chain();
@@ -425,22 +409,16 @@ impl Collector {
             while !current_collector_ptr.is_null() {
                 if ptr::eq(collector_ptr.as_ptr(), current_collector_ptr) {
                     prev_collector_ptr = current_collector_ptr;
-                    current_collector_ptr = (*collector_ptr.as_ptr())
-                        .link
-                        .next_or_ref
-                        .load(Acquire)
-                        .cast::<Collector>();
+                    current_collector_ptr =
+                        Link::cast::<Self>((*collector_ptr.as_ptr()).link.next_ptr(Acquire), 0);
                     continue;
                 }
 
                 // `Acquire` is needed in case the other thread is inactive so that this thread
                 // needs to reclaim memory for the thread.
                 let collector_state = (*current_collector_ptr).state.load(Acquire);
-                let next_collector_ptr = (*current_collector_ptr)
-                    .link
-                    .next_or_ref
-                    .load(Acquire)
-                    .cast::<Collector>();
+                let next_collector_ptr =
+                    Link::cast::<Self>((*current_collector_ptr).link.next_ptr(Acquire), 0);
                 if (collector_state & Self::INVALID) != 0 {
                     // The collector is obsolete.
                     let result = if prev_collector_ptr.is_null() {
@@ -459,8 +437,7 @@ impl Collector {
                     } else {
                         (*prev_collector_ptr)
                             .link
-                            .next_or_ref
-                            .store(next_collector_ptr.cast::<()>(), Release);
+                            .set_next_ptr(next_collector_ptr.cast::<Link>(), Release);
                         true
                     };
                     if result {
@@ -505,11 +482,8 @@ impl Collector {
                     if ((*current_collector_ptr).state.load(Acquire) & Self::INVALID) == 0 {
                         return false;
                     }
-                    current_collector_ptr = (*current_collector_ptr)
-                        .link
-                        .next_or_ref
-                        .load(Acquire)
-                        .cast::<Self>();
+                    current_collector_ptr =
+                        Link::cast::<Self>((*current_collector_ptr).link.next_ptr(Acquire), 0);
                 }
 
                 // Reaching here means that there is no `Ptr` that possibly sees any garbage instances
@@ -527,11 +501,8 @@ impl Collector {
                 if result.is_ok() {
                     let mut current_collector_ptr = collector_head;
                     while !current_collector_ptr.is_null() {
-                        let next_collector_ptr = (*current_collector_ptr)
-                            .link
-                            .next_or_ref
-                            .load(Acquire)
-                            .cast::<Self>();
+                        let next_collector_ptr =
+                            Link::cast::<Self>((*current_collector_ptr).link.next_ptr(Acquire), 0);
                         collector_alloc::dealloc(current_collector_ptr);
                         current_collector_ptr = next_collector_ptr;
                     }

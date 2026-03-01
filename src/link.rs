@@ -1,13 +1,12 @@
 use std::mem::{ManuallyDrop, offset_of};
 use std::ptr;
 use std::sync::atomic::AtomicPtr;
-use std::sync::atomic::Ordering::Acquire;
-use std::sync::atomic::Ordering::Release;
+use std::sync::atomic::Ordering;
 
 /// [`Link`] defines basic linked list operations.
 pub(super) struct Link {
     /// Next [`Link`] pointer or reference counter.
-    pub(super) next_or_ref: AtomicPtr<()>,
+    next_or_ref: AtomicPtr<()>,
     /// Function to drop the owner.
     drop_fn: fn(*mut Link),
 }
@@ -51,14 +50,21 @@ impl Link {
 
     /// Returns the next pointer.
     #[inline]
-    pub(super) fn next_ptr(&self) -> *mut Link {
-        self.next_or_ref.load(Acquire).cast::<Link>()
+    pub(super) fn next_ptr(&self, mo: Ordering) -> *mut Link {
+        self.next_or_ref.load(mo).cast::<Link>()
     }
 
     /// Sets the next pointer.
     #[inline]
-    pub(super) fn set_next_ptr(&self, next_ptr: *mut Link) {
-        self.next_or_ref.store(next_ptr.cast::<()>(), Release);
+    pub(super) fn set_next_ptr(&self, next_ptr: *mut Link, mo: Ordering) {
+        self.next_or_ref.store(next_ptr.cast::<()>(), mo);
+    }
+
+    /// Casts the pointer to a different type.
+    #[inline]
+    pub(super) fn cast<T>(ptr: *mut Link, offset: usize) -> *mut T {
+        #[allow(clippy::cast_ptr_alignment)]
+        ptr.map_addr(|addr| addr - offset).cast::<T>()
     }
 }
 

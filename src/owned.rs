@@ -3,7 +3,6 @@ use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
 
-use super::link::Link;
 use super::ref_counted::RefCounted;
 use super::{Guard, Ptr};
 
@@ -229,15 +228,7 @@ impl<T> Owned<T> {
     /// ```
     #[inline]
     pub unsafe fn drop_in_place(self) {
-        unsafe {
-            let dealloc_fn = self.ptr.as_ref().link().drop_fn();
-            dealloc_fn(
-                self.ptr
-                    .cast::<Link>()
-                    .as_ptr()
-                    .map_addr(|addr| addr + RefCounted::<T>::link_offset()),
-            );
-        }
+        RefCounted::<T>::dealloc(self.ptr.as_ptr());
         forget(self);
     }
 

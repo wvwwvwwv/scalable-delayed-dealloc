@@ -23,11 +23,9 @@ impl<T> RefCounted<T> {
         let mut boxed = Box::new_uninit();
         boxed.write(Self {
             instance: f(),
-            link: Link::new_shared(|ptr: *mut Link| unsafe {
-                let this_ptr = ptr
-                    .map_addr(|addr| addr - offset_of!(Self, link))
-                    .cast::<Self>();
-                drop(Box::from_raw(this_ptr));
+            link: Link::new_shared(|ptr: *mut Link| {
+                let this_ptr = Link::cast::<Self>(ptr, offset_of!(Self, link));
+                Self::dealloc(this_ptr);
             }),
         });
         unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
@@ -41,11 +39,9 @@ impl<T> RefCounted<T> {
         let mut boxed = Box::new_uninit();
         boxed.write(Self {
             instance: f(),
-            link: Link::new_unique(|ptr: *mut Link| unsafe {
-                let this_ptr = ptr
-                    .map_addr(|addr| addr - offset_of!(Self, link))
-                    .cast::<Self>();
-                drop(Box::from_raw(this_ptr));
+            link: Link::new_unique(|ptr: *mut Link| {
+                let this_ptr = Link::cast::<Self>(ptr, offset_of!(Self, link));
+                Self::dealloc(this_ptr);
             }),
         });
         unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
@@ -85,16 +81,11 @@ impl<T> RefCounted<T> {
         &mut self.instance
     }
 
-    /// Returns a reference to the [`Link`].
-    #[inline]
-    pub(super) const fn link(&self) -> &Link {
-        &self.link
-    }
-
-    /// Returns the offset value from `self` to `self.link`.
-    #[inline]
-    pub(super) const fn link_offset() -> usize {
-        offset_of!(Self, link)
+    /// Deallocates the address.
+    pub(super) fn dealloc(ptr: *mut Self) {
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
     }
 
     /// Adds a strong reference to the underlying instance.
@@ -165,7 +156,7 @@ impl<T> RefCounted<T> {
     pub(super) fn pass_to_collector(ptr: *mut Self) {
         Collector::collect(
             Collector::current(),
-            ptr.map_addr(|addr| addr + Self::link_offset())
+            ptr.map_addr(|addr| addr + offset_of!(Self, link))
                 .cast::<Link>(),
         );
     }
