@@ -15,7 +15,7 @@ pub(super) struct Link {
 pub(super) struct DeferredClosure<F: 'static + FnOnce()> {
     /// Function to invoke at `fn drop`.
     f: ManuallyDrop<F>,
-    /// Allows [`Collector`] to get access to `f`.
+    /// Enables it to be enqueued in a garbage queue.
     link: Link,
 }
 
