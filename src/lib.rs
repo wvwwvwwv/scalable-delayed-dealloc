@@ -37,8 +37,8 @@ pub use stack::Stack;
 mod tag;
 pub use tag::Tag;
 
+mod arena;
 mod collector;
-mod collector_alloc;
 mod exit_guard;
 mod link;
 mod ref_counted;

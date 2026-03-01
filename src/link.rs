@@ -13,7 +13,9 @@ pub(super) struct Link {
 
 /// [`DeferredClosure`] invokes the supplied closure at its drop method.
 pub(super) struct DeferredClosure<F: 'static + FnOnce()> {
+    /// Function to invoke at `fn drop`.
     f: ManuallyDrop<F>,
+    /// Allows [`Collector`] to get access to `f`.
     link: Link,
 }
 

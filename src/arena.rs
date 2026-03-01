@@ -49,7 +49,7 @@ pub(super) fn dealloc(ptr: *mut Collector) {
     let mut boxed = unsafe { Box::from_raw(ptr) };
     let slot = boxed.slot();
     if slot != u8::MAX {
-        Collector::clear(boxed.as_mut());
+        Collector::clear::<false>(boxed.as_mut());
         forget(boxed);
         let arena_slot = &GLOBAL_COLLECTOR_ARENA.0[slot as usize];
         let collector_arena = GLOBAL_COLLECTOR_ARENA.1[slot as usize].load(Acquire);

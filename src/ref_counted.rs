@@ -8,6 +8,7 @@ use super::link::Link;
 
 /// [`RefCounted`] stores an instance of type `T`, and a union of a link to the next
 /// garbage instance and the reference counter.
+#[repr(C)] // Prevent `link` from being reordered before `instance`.
 pub(super) struct RefCounted<T> {
     /// Instance of type `T`.
     instance: T,
@@ -24,8 +25,7 @@ impl<T> RefCounted<T> {
         boxed.write(Self {
             instance: f(),
             link: Link::new_shared(|ptr: *mut Link| {
-                let this_ptr = Link::cast::<Self>(ptr, offset_of!(Self, link));
-                Self::dealloc(this_ptr);
+                Self::dealloc(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
         });
         unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
@@ -40,8 +40,7 @@ impl<T> RefCounted<T> {
         boxed.write(Self {
             instance: f(),
             link: Link::new_unique(|ptr: *mut Link| {
-                let this_ptr = Link::cast::<Self>(ptr, offset_of!(Self, link));
-                Self::dealloc(this_ptr);
+                Self::dealloc(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
         });
         unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }

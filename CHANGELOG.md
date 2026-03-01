@@ -2,7 +2,7 @@
 
 4.6.6 - 4.6.7
 
-* Minor code refactoring for [`#6`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/6).
+* The size of `Collector` has been reduced by `50%`: `128B` -> `64B`.
 
 4.6.5
 

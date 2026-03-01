@@ -9,22 +9,20 @@ use std::sync::atomic::{AtomicPtr, AtomicU8};
 #[cfg(feature = "loom")]
 use loom::sync::atomic::fence;
 
-use super::collector_alloc;
+use super::arena;
 use super::exit_guard::ExitGuard;
 use super::link::Link;
 use super::{Epoch, Tag};
 
 /// [`Collector`] is a garbage collector that reclaims thread-locally unreachable instances
 /// when they are globally unreachable.
-#[repr(align(128))]
+#[repr(align(64))]
 pub(super) struct Collector {
     /// Its state.
     state: AtomicU8,
     /// Its announcement of the epoch value for other threads.
     announcement: Epoch,
     /// Number of operations to trigger an attempt to update the global epoch.
-    ///
-    /// `u8::MAX` denotes that all the garbage queues are empty.
     next_epoch_update: u8,
     /// Slot in the arena allocator.
     arena_slot: u8,
@@ -32,8 +30,8 @@ pub(super) struct Collector {
     num_readers: u32,
     /// Previous garbage queue.
     prev_garbage_queue: *mut Link,
-    /// Current garbage queue.
-    current_garbage_queue: *mut Link,
+    /// Garbage queue.
+    garbage_queue: *mut Link,
     /// Next garbage queue.
     next_garbage_queue: *mut Link,
     /// Either links to the next [`Collector`] if not obsolete, or links to the next garbage.
@@ -70,11 +68,10 @@ impl Collector {
             arena_slot: 0,
             num_readers: 0,
             prev_garbage_queue: null_mut(),
-            current_garbage_queue: null_mut(),
+            garbage_queue: null_mut(),
             next_garbage_queue: null_mut(),
             link: Link::new_unique(|ptr: *mut Link| {
-                let this_ptr = Link::cast::<Self>(ptr, offset_of!(Self, link));
-                collector_alloc::dealloc(this_ptr);
+                arena::dealloc(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
         }
     }
@@ -83,11 +80,11 @@ impl Collector {
     #[inline]
     pub(super) fn init(&mut self, arena_slot: u8) {
         debug_assert!(self.prev_garbage_queue.is_null());
-        debug_assert!(self.current_garbage_queue.is_null());
+        debug_assert!(self.garbage_queue.is_null());
         debug_assert!(self.next_garbage_queue.is_null());
 
         self.state.store(Self::INACTIVE, Relaxed);
-        self.next_epoch_update = u8::MAX;
+        self.next_epoch_update = Self::CADENCE;
         self.arena_slot = arena_slot;
     }
 
@@ -173,12 +170,8 @@ impl Collector {
                 }
                 if (*collector_ptr.as_ptr()).announcement != new_epoch {
                     (*collector_ptr.as_ptr()).announcement = new_epoch;
-                    if (*collector_ptr.as_ptr()).next_epoch_update != u8::MAX {
-                        let exit_guard = ExitGuard::new((), |()| {
-                            Self::end_guard(collector_ptr);
-                        });
+                    if (*collector_ptr.as_ptr()).next_epoch_update != Self::CADENCE {
                         Collector::epoch_updated(collector_ptr);
-                        exit_guard.forget();
                     }
                 }
             } else {
@@ -186,10 +179,12 @@ impl Collector {
                     (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
                     0
                 );
-                (*collector_ptr.as_ptr()).num_readers = (*collector_ptr.as_ptr())
-                    .num_readers
-                    .checked_add(1)
-                    .expect("Too many EBR guards");
+                assert_ne!(
+                    (*collector_ptr.as_ptr()).num_readers,
+                    u32::MAX,
+                    "Too many EBR guards"
+                );
+                (*collector_ptr.as_ptr()).num_readers += 1;
             }
         }
     }
@@ -211,8 +206,8 @@ impl Collector {
                 (*collector_ptr.as_ptr()).num_readers = 0;
                 if (*collector_ptr.as_ptr()).next_epoch_update == 0 {
                     Collector::scan(collector_ptr);
-                    (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
-                } else if (*collector_ptr.as_ptr()).next_epoch_update != u8::MAX
+                    (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
+                } else if (*collector_ptr.as_ptr()).next_epoch_update != Self::CADENCE
                     || Tag::into_tag(GLOBAL_ROOT.chain_head.load(Relaxed)) == Tag::Second
                 {
                     (*collector_ptr.as_ptr()).next_epoch_update -= 1;
@@ -248,7 +243,7 @@ impl Collector {
     /// Returns `true` if the [`Collector`] has garbage.
     #[inline]
     pub(super) const fn has_garbage(collector_ptr: NonNull<Collector>) -> bool {
-        unsafe { (*collector_ptr.as_ptr()).next_epoch_update != u8::MAX }
+        unsafe { (*collector_ptr.as_ptr()).next_epoch_update != Self::CADENCE }
     }
 
     /// Sets the garbage flag to allow this thread to advance the global epoch.
@@ -256,8 +251,8 @@ impl Collector {
     pub(super) const fn set_has_garbage(collector_ptr: NonNull<Collector>) {
         unsafe {
             let next_epoch_update = (*collector_ptr.as_ptr()).next_epoch_update;
-            if next_epoch_update == u8::MAX {
-                (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
+            if next_epoch_update == Self::CADENCE {
+                (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
             }
         }
     }
@@ -266,8 +261,8 @@ impl Collector {
     #[inline]
     pub(super) fn collect(collector_ptr: NonNull<Collector>, ptr: *mut Link) {
         unsafe {
-            (*ptr).set_next_ptr((*collector_ptr.as_ptr()).current_garbage_queue, Relaxed);
-            (*collector_ptr.as_ptr()).current_garbage_queue = ptr;
+            (*ptr).set_next_ptr((*collector_ptr.as_ptr()).garbage_queue, Relaxed);
+            (*collector_ptr.as_ptr()).garbage_queue = ptr;
             Self::set_has_garbage(collector_ptr);
         }
     }
@@ -286,7 +281,7 @@ impl Collector {
                 return false;
             }
             if !collector.prev_garbage_queue.is_null()
-                || !collector.current_garbage_queue.is_null()
+                || !collector.garbage_queue.is_null()
                 || !collector.next_garbage_queue.is_null()
             {
                 // In case the thread state is marked `Invalid`, a `Release` guard is required since
@@ -302,33 +297,37 @@ impl Collector {
     }
 
     /// Clears all the garbage instances for dropping or recycling the [`Collector`].
-    pub(super) fn clear(collector_ptr: *mut Collector) {
+    #[inline]
+    pub(super) fn clear<const ACTIVE: bool>(collector_ptr: *mut Collector) {
         unsafe {
             loop {
                 let garbage_queues = [
                     take(&mut (*collector_ptr).prev_garbage_queue),
-                    take(&mut (*collector_ptr).current_garbage_queue),
+                    take(&mut (*collector_ptr).garbage_queue),
                     take(&mut (*collector_ptr).next_garbage_queue),
                 ];
                 if !garbage_queues.iter().any(|q| !q.is_null()) {
                     break;
                 }
-                let mut dealloc_fn: fn(*mut Link);
                 for mut link in garbage_queues {
                     while !link.is_null() {
-                        dealloc_fn = (*link).drop_fn();
                         let next_link = (*link).next_ptr(Relaxed);
+                        let dealloc_fn = (*link).drop_fn();
                         dealloc_fn(link);
                         link = next_link;
                     }
                 }
+                if !ACTIVE {
+                    break;
+                }
+                std::sync::atomic::compiler_fence(Acquire);
             }
         }
     }
 
     /// Allocates a new [`Collector`].
     fn alloc() -> NonNull<Collector> {
-        let ptr = collector_alloc::alloc();
+        let ptr = arena::alloc();
         let mut current = GLOBAL_ROOT.chain_head.load(Relaxed);
         loop {
             unsafe {
@@ -354,6 +353,10 @@ impl Collector {
 
     /// Acknowledges a new global epoch.
     fn epoch_updated(collector_ptr: NonNull<Collector>) {
+        let exit_guard = ExitGuard::new((), |()| {
+            Self::end_guard(collector_ptr);
+        });
+
         unsafe {
             debug_assert_eq!(
                 (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
@@ -363,42 +366,45 @@ impl Collector {
                 (*collector_ptr.as_ptr()).state.load(Relaxed),
                 u8::from((*collector_ptr.as_ptr()).announcement)
             );
+
             let mut link = (*collector_ptr.as_ptr()).next_garbage_queue;
             (*collector_ptr.as_ptr()).next_garbage_queue =
                 (*collector_ptr.as_ptr()).prev_garbage_queue;
-            (*collector_ptr.as_ptr()).prev_garbage_queue =
-                (*collector_ptr.as_ptr()).current_garbage_queue;
-            (*collector_ptr.as_ptr()).current_garbage_queue = null_mut();
-            let mut dealloc_fn: fn(*mut Link);
-            while !link.is_null() {
-                dealloc_fn = (*link).drop_fn();
-                let next_link = (*link).next_ptr(Relaxed);
-                let guard = ExitGuard::new(next_link, |mut link| {
-                    while !link.is_null() {
-                        // Something went wrong during dropping and deallocating an instance.
-                        let next_link = (*link).next_ptr(Relaxed);
+            (*collector_ptr.as_ptr()).prev_garbage_queue = (*collector_ptr.as_ptr()).garbage_queue;
+            (*collector_ptr.as_ptr()).garbage_queue = null_mut();
 
-                        // Previous `drop_and_dealloc` may have accessed `self.current_instance_link`.
-                        std::sync::atomic::compiler_fence(Acquire);
-                        Collector::collect(collector_ptr, link);
-                        link = next_link;
-                    }
-                });
-
-                // The `drop` below may access `self.current_instance_link`.
-                std::sync::atomic::compiler_fence(Acquire);
-                dealloc_fn(link);
-                guard.forget();
-                link = next_link;
-            }
             if (*collector_ptr.as_ptr()).next_garbage_queue.is_null()
                 && (*collector_ptr.as_ptr()).prev_garbage_queue.is_null()
             {
-                (*collector_ptr.as_ptr()).next_epoch_update = u8::MAX;
-            } else {
                 (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
+            } else {
+                (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
             }
+
+            let mut guard = ExitGuard::new(null_mut(), |mut link: *mut Link| {
+                // Something went wrong during dropping and deallocating an instance.
+                while !link.is_null() {
+                    // Previous `dealloc_fn` may have accessed `self.current_garbage_queue`.
+                    std::sync::atomic::compiler_fence(Acquire);
+                    let next_link = (*link).next_ptr(Relaxed);
+                    Collector::collect(collector_ptr, link);
+                    link = next_link;
+                }
+                (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
+            });
+
+            while !link.is_null() {
+                // The `dealloc_fn` below may access `self.current_garbage_queue`.
+                std::sync::atomic::compiler_fence(Acquire);
+                *guard = (*link).next_ptr(Relaxed);
+                let dealloc_fn = (*link).drop_fn();
+                dealloc_fn(link);
+                link = *guard;
+            }
+            guard.forget();
         }
+
+        exit_guard.forget();
     }
 
     /// Scans the [`Collector`] instances to update the global epoch.
@@ -425,7 +431,7 @@ impl Collector {
             let known_epoch = (*collector_ptr.as_ptr()).state.load(Relaxed);
             let mut prev_collector_ptr: *mut Collector = ptr::null_mut();
             while !current_collector_ptr.is_null() {
-                if ptr::eq(collector_ptr.as_ptr(), current_collector_ptr) {
+                if collector_ptr.as_ptr() == current_collector_ptr {
                     prev_collector_ptr = current_collector_ptr;
                     current_collector_ptr =
                         Link::cast::<Self>((*collector_ptr.as_ptr()).link.next_ptr(Acquire), 0);
@@ -521,7 +527,7 @@ impl Collector {
                     while !current_collector_ptr.is_null() {
                         let next_collector_ptr =
                             Link::cast::<Self>((*current_collector_ptr).link.next_ptr(Acquire), 0);
-                        collector_alloc::dealloc(current_collector_ptr);
+                        arena::dealloc(current_collector_ptr);
                         current_collector_ptr = next_collector_ptr;
                     }
                     return true;
@@ -571,7 +577,7 @@ impl Drop for Collector {
     #[inline]
     fn drop(&mut self) {
         let collector_ptr = addr_of_mut!(*self);
-        Self::clear(collector_ptr);
+        Self::clear::<false>(collector_ptr);
     }
 }
 
@@ -601,7 +607,7 @@ impl Drop for CollectorAnchor {
                     mark_scan_enforced();
                 }
 
-                Collector::clear(addr_of_mut!(temp_collector));
+                Collector::clear::<true>(addr_of_mut!(temp_collector));
                 *local_collector_ptr = ptr::null_mut();
             });
         }
