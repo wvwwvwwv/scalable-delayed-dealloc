@@ -3,6 +3,7 @@
 4.7.0
 
 * Add `AtomicRaw` and `RawPtr` for raw pointer operations.
+* Remove the `mfence` optimization on `x86`; `mfence` is not slower then `lock cmpxchg` on recent CPUs.
 
 4.6.6 - 4.6.7
 
