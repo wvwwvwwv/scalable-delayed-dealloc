@@ -3,10 +3,12 @@ use std::panic::UnwindSafe;
 use std::sync::atomic::Ordering::Relaxed;
 use std::{ptr, ptr::NonNull};
 
-use crate::ref_counted::RefCounted;
-use crate::{Shared, Tag};
+use crate::Owned;
 
-/// [`Ptr`] points to an instance.
+use super::ref_counted::RefCounted;
+use super::{Shared, Tag};
+
+/// [`Ptr`] is a pointer that allows to safely access the pointed-to instance.
 #[derive(Debug)]
 pub struct Ptr<'g, T> {
     ptr: *const RefCounted<T>,
@@ -46,98 +48,6 @@ impl<'g, T> Ptr<'g, T> {
     #[must_use]
     pub fn is_null(&self) -> bool {
         Tag::unset_tag(self.ptr).is_null()
-    }
-
-    /// Tries to create a reference to the underlying instance.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use sdd::{AtomicShared, Guard};
-    /// use std::sync::atomic::Ordering::Relaxed;
-    ///
-    /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(21);
-    /// let guard = Guard::new();
-    /// let ptr = atomic_shared.load(Relaxed, &guard);
-    /// assert_eq!(*ptr.as_ref().unwrap(), 21);
-    /// ```
-    #[inline]
-    #[must_use]
-    pub fn as_ref(&self) -> Option<&'g T> {
-        let ptr = Tag::unset_tag(self.ptr);
-        if ptr.is_null() {
-            return None;
-        }
-        unsafe { Some(&*ptr) }
-    }
-
-    /// Tries to create a reference to the underlying instance without checking tag bits.
-    ///
-    /// # Safety
-    ///
-    /// This [`Ptr`] must not have any tag bits set, otherwise dereferencing the pointer may lead to
-    /// undefined behavior.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use sdd::{AtomicShared, Guard};
-    /// use std::sync::atomic::Ordering::Relaxed;
-    ///
-    /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(21);
-    /// let guard = Guard::new();
-    /// let ptr = atomic_shared.load(Relaxed, &guard);
-    /// assert_eq!(unsafe { *ptr.as_ref_unchecked().unwrap() }, 21);
-    /// ```
-    #[inline]
-    #[must_use]
-    pub const unsafe fn as_ref_unchecked(&self) -> Option<&'g T> {
-        unsafe { RefCounted::inst_ptr(self.ptr).as_ref() }
-    }
-
-    /// Provides a raw pointer to the instance.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use sdd::{Guard, Shared};
-    /// use std::sync::atomic::Ordering::Relaxed;
-    ///
-    /// let shared: Shared<usize> = Shared::new(29);
-    /// let guard = Guard::new();
-    /// let ptr = shared.get_guarded_ptr(&guard);
-    /// drop(shared);
-    ///
-    /// assert_eq!(unsafe { *ptr.as_ptr() }, 29);
-    /// ```
-    #[inline]
-    #[must_use]
-    pub fn as_ptr(&self) -> *const T {
-        RefCounted::inst_ptr(Tag::unset_tag(self.ptr))
-    }
-
-    /// Tries to create a pointer to the underlying instance without checking tag bits.
-    ///
-    /// # Safety
-    ///
-    /// This [`Ptr`] must not have any tag bits set, otherwise dereferencing the pointer may lead to
-    /// undefined behavior.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use sdd::{AtomicShared, Guard};
-    /// use std::sync::atomic::Ordering::Relaxed;
-    ///
-    /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(21);
-    /// let guard = Guard::new();
-    /// let ptr = atomic_shared.load(Relaxed, &guard);
-    /// assert_eq!(unsafe { *ptr.as_ptr_unchecked() }, 21);
-    /// ```
-    #[inline]
-    #[must_use]
-    pub const unsafe fn as_ptr_unchecked(&self) -> *const T {
-        RefCounted::inst_ptr(self.ptr)
     }
 
     /// Returns its [`Tag`].
@@ -234,6 +144,98 @@ impl<'g, T> Ptr<'g, T> {
         Self::from(Tag::unset_tag(self.ptr))
     }
 
+    /// Tries to create a reference to the underlying instance.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{AtomicShared, Guard};
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(21);
+    /// let guard = Guard::new();
+    /// let ptr = atomic_shared.load(Relaxed, &guard);
+    /// assert_eq!(*ptr.as_ref().unwrap(), 21);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn as_ref(&self) -> Option<&'g T> {
+        let ptr = Tag::unset_tag(self.ptr);
+        if ptr.is_null() {
+            return None;
+        }
+        unsafe { Some(&*ptr) }
+    }
+
+    /// Tries to create a reference to the underlying instance without checking tag bits.
+    ///
+    /// # Safety
+    ///
+    /// This [`Ptr`] must not have any tag bits set, otherwise dereferencing the pointer may lead to
+    /// undefined behavior.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{AtomicShared, Guard};
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(21);
+    /// let guard = Guard::new();
+    /// let ptr = atomic_shared.load(Relaxed, &guard);
+    /// assert_eq!(unsafe { *ptr.as_ref_unchecked().unwrap() }, 21);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const unsafe fn as_ref_unchecked(&self) -> Option<&'g T> {
+        unsafe { RefCounted::inst_ptr(self.ptr).as_ref() }
+    }
+
+    /// Provides a raw pointer to the instance.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{Guard, Shared};
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// let shared: Shared<usize> = Shared::new(29);
+    /// let guard = Guard::new();
+    /// let ptr = shared.get_guarded_ptr(&guard);
+    /// drop(shared);
+    ///
+    /// assert_eq!(unsafe { *ptr.as_ptr() }, 29);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn as_ptr(&self) -> *const T {
+        RefCounted::inst_ptr(Tag::unset_tag(self.ptr))
+    }
+
+    /// Tries to create a pointer to the underlying instance without checking tag bits.
+    ///
+    /// # Safety
+    ///
+    /// This [`Ptr`] must not have any tag bits set, otherwise dereferencing the pointer may lead to
+    /// undefined behavior.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{AtomicShared, Guard};
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(21);
+    /// let guard = Guard::new();
+    /// let ptr = atomic_shared.load(Relaxed, &guard);
+    /// assert_eq!(unsafe { *ptr.as_ptr_unchecked() }, 21);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const unsafe fn as_ptr_unchecked(&self) -> *const T {
+        RefCounted::inst_ptr(self.ptr)
+    }
+
     /// Tries to convert itself into a [`Shared`].
     ///
     /// # Examples
@@ -265,7 +267,42 @@ impl<'g, T> Ptr<'g, T> {
         None
     }
 
-    /// Creates a new [`Ptr`] from a raw pointer.
+    /// Converts itself into an [`Owned`] without checking the reference count.
+    ///
+    /// # Safety
+    ///
+    /// The pointed-to instance must be valid for the lifetime `'g`, and the returned [`Owned`]
+    /// should be unique or must be forgotten through [`forget`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::mem::forget;
+    ///
+    /// use sdd::{Guard, Owned, RawPtr};
+    ///
+    /// let owned: Owned<usize> = Owned::new(83);
+    /// let guard = Guard::new();
+    /// let ptr = owned.get_guarded_ptr(&guard);
+    /// let owned_copied = unsafe { ptr.into_owned().unwrap() };
+    /// assert_eq!(*owned_copied, 83);
+    ///
+    /// drop(owned);
+    /// drop(guard);
+    ///
+    /// // Accessing `owned_copied` after dropping `guard` leads to undefined behavior.
+    /// forget(owned_copied);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub unsafe fn into_owned(self) -> Option<Owned<T>> {
+        if let Some(ptr) = NonNull::new(Tag::unset_tag(self.ptr).cast_mut()) {
+            return Some(Owned::from(ptr));
+        }
+        None
+    }
+
+    /// Creates a new [`Ptr`] from a [`RefCounted`] pointer.
     #[inline]
     pub(super) const fn from(ptr: *const RefCounted<T>) -> Self {
         Self {
@@ -274,9 +311,9 @@ impl<'g, T> Ptr<'g, T> {
         }
     }
 
-    /// Provides a raw pointer to its [`RefCounted`].
+    /// Returns a pointer to the [`RefCounted`], including tag bits.
     #[inline]
-    pub(super) const fn as_underlying_ptr(self) -> *const RefCounted<T> {
+    pub(super) const fn underlying_ptr(self) -> *const RefCounted<T> {
         self.ptr
     }
 }

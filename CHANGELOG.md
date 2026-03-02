@@ -1,5 +1,9 @@
 # Changelog
 
+4.7.0
+
+* Add `AtomicRaw` and `RawPtr` for raw pointer operations.
+
 4.6.6 - 4.6.7
 
 * The size of `Collector` has been reduced by `50%`: `128B` -> `64B`.

@@ -1,3 +1,4 @@
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::rc::Rc;
@@ -9,7 +10,8 @@ use std::thread;
 use crate::collector::Collector;
 use crate::link::Link;
 use crate::{
-    AtomicOwned, AtomicShared, Bag, Guard, Owned, Ptr, Queue, Shared, Stack, Tag, bag, suspend,
+    AtomicOwned, AtomicRaw, AtomicShared, Bag, Guard, Owned, Ptr, Queue, RawPtr, Shared, Stack,
+    Tag, bag, suspend,
 };
 
 static_assertions::assert_eq_align!(Link, usize);
@@ -299,6 +301,61 @@ fn atomic_owned() {
     drop(atomic_owned);
     assert_eq!(ptr.as_ref().map(|a| a.1), Some(10));
 
+    drop(guard);
+
+    while !DESTROYED.load(Relaxed) {
+        Guard::new().accelerate();
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn atomic_raw() {
+    static DESTROYED: AtomicBool = AtomicBool::new(false);
+
+    let atomic_raw = AtomicRaw::null();
+    assert!(!DESTROYED.load(Relaxed));
+
+    let owned = ManuallyDrop::new(Owned::new(A(AtomicUsize::new(1), 1, &DESTROYED)));
+
+    let guard = Guard::new();
+    let ptr: RawPtr<A> = owned.get_guarded_ptr(&guard).into();
+
+    assert!(
+        atomic_raw
+            .fetch_update(
+                Relaxed,
+                Relaxed,
+                |p| if p.is_null() { Some(ptr) } else { None },
+                &guard,
+            )
+            .is_ok()
+    );
+
+    assert!(
+        atomic_raw
+            .compare_exchange(ptr, RawPtr::null(), Relaxed, Relaxed, &guard)
+            .is_ok()
+    );
+    assert!(
+        atomic_raw
+            .compare_exchange(
+                RawPtr::null(),
+                RawPtr::null().with_tag(Tag::First),
+                Relaxed,
+                Relaxed,
+                &guard,
+            )
+            .is_ok()
+    );
+    assert!(
+        atomic_raw
+            .compare_exchange(RawPtr::null(), ptr, Relaxed, Relaxed, &guard)
+            .is_err()
+    );
+
+    let owned_copy = unsafe { ptr.into_ptr(&guard).into_owned().unwrap() };
+    drop(owned_copy);
     drop(guard);
 
     while !DESTROYED.load(Relaxed) {

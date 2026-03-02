@@ -108,8 +108,9 @@ impl<T> AtomicOwned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicOwned, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicOwned, Tag};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::null();
     /// atomic_owned.update_tag_if(Tag::Both, |p| p.tag() == Tag::None, Relaxed, Relaxed);
@@ -126,8 +127,9 @@ impl<T> AtomicOwned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicOwned, Guard};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicOwned, Guard};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(11);
     /// let guard = Guard::new();
@@ -145,8 +147,9 @@ impl<T> AtomicOwned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicOwned, Guard, Owned, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicOwned, Guard, Owned, Tag};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(14);
     /// let guard = Guard::new();
@@ -179,8 +182,9 @@ impl<T> AtomicOwned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicOwned, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicOwned, Tag};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::null();
     /// assert_eq!(atomic_owned.tag(Relaxed), Tag::None);
@@ -198,8 +202,9 @@ impl<T> AtomicOwned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicOwned, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicOwned, Tag};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::null();
     /// assert!(atomic_owned.update_tag_if(Tag::Both, |p| p.tag() == Tag::None, Relaxed, Relaxed));
@@ -235,8 +240,9 @@ impl<T> AtomicOwned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicOwned, Guard, Owned, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicOwned, Guard, Owned, Tag};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(17);
     /// let guard = Guard::new();
@@ -273,7 +279,7 @@ impl<T> AtomicOwned<T> {
         )
         .cast_mut();
         match self.ptr.compare_exchange(
-            current.as_underlying_ptr().cast_mut(),
+            current.underlying_ptr().cast_mut(),
             desired,
             success,
             failure,
@@ -300,8 +306,9 @@ impl<T> AtomicOwned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicOwned, Owned, Guard, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicOwned, Owned, Guard, Tag};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(17);
     /// let guard = Guard::new();
@@ -336,7 +343,7 @@ impl<T> AtomicOwned<T> {
         )
         .cast_mut();
         match self.ptr.compare_exchange_weak(
-            current.as_underlying_ptr().cast_mut(),
+            current.underlying_ptr().cast_mut(),
             desired,
             success,
             failure,
@@ -357,8 +364,9 @@ impl<T> AtomicOwned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicOwned, Owned};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicOwned, Owned};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(55);
     /// let owned: Owned<usize> = atomic_owned.into_owned(Relaxed).unwrap();

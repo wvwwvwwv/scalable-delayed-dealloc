@@ -4,6 +4,9 @@
 mod atomic_owned;
 pub use atomic_owned::AtomicOwned;
 
+mod atomic_raw;
+pub use atomic_raw::AtomicRaw;
+
 mod atomic_shared;
 pub use atomic_shared::AtomicShared;
 
@@ -27,6 +30,9 @@ pub use ptr::Ptr;
 
 pub mod queue;
 pub use queue::Queue;
+
+mod raw_ptr;
+pub use raw_ptr::RawPtr;
 
 mod shared;
 pub use shared::Shared;

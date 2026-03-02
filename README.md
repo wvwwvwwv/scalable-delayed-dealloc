@@ -5,7 +5,7 @@
 
 A scalable lock-free delayed memory reclaimer that emulates garbage collection by keeping track of memory reachability.
 
-The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/), however, users will find `sdd` more straightforward to use as `sdd` provides smart pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` retire the contained value when the last reference is dropped.
+The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/), however, users will find `sdd` more straightforward to use as `sdd` provides smart pointer types along with raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` retire the contained value when the last reference is dropped.
 
 ## Features
 
@@ -17,7 +17,7 @@ The delayed deallocation algorithm is based on a variant of epoch-based reclamat
 This crate can be used _without an `unsafe` block_.
 
 ```rust
-use sdd::{suspend, AtomicOwned, AtomicShared, Guard, Owned, Ptr, Shared, Tag};
+use sdd::{suspend, AtomicOwned, AtomicRaw, AtomicShared, Guard, Owned, Ptr, RawPtr, Shared, Tag};
 use std::sync::atomic::Ordering::Relaxed;
 
 // `atomic_shared` holds a strong reference to `17`.
@@ -25,6 +25,9 @@ let atomic_shared: AtomicShared<usize> = AtomicShared::new(17);
 
 // `atomic_owned` owns `19`.
 let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(19);
+
+// `atomic_raw` can be used to emulate raw pointer operations for more flexibility.
+let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
 
 // `guard` prevents the garbage collector from dropping reachable instances.
 let guard = Guard::new();
@@ -59,9 +62,13 @@ assert_eq!(*prev, 17);
 // `17` will be garbage-collected later.
 drop(prev);
 
-// `sdd::AtomicShared` can be converted into `sdd::Shared`.
+// `atomic_shared` can be converted into a `Shared`.
 let shared: Shared<usize> = atomic_shared.into_shared(Relaxed).unwrap();
 assert_eq!(*shared, 19);
+
+// `ptr` can be converted into a `RawPtr` and set to `atomic_raw`.
+let raw_ptr: RawPtr<usize> = ptr.into();
+atomic_raw.store(raw_ptr, Relaxed, &guard);
 
 // `18` and `19` will be garbage-collected later.
 drop(shared);
@@ -69,6 +76,12 @@ drop(atomic_owned);
 
 // `17` is still valid as `guard` keeps the garbage collector from dropping it.
 assert_eq!(*ptr.as_ref().unwrap(), 17);
+
+// `17` can also be accssed through `atomic_raw`.
+let raw_ptr = atomic_raw.load(Relaxed, &guard);
+
+// Using a `RawPtr` is unsafe.
+assert_eq!(unsafe { *raw_ptr.into_ptr(&guard).as_ref().unwrap() }, 17);
 
 // Execution of a closure can be deferred until all the current readers are gone.
 guard.defer_execute(|| println!("deferred"));

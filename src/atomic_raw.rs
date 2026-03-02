@@ -1,0 +1,273 @@
+use std::panic::UnwindSafe;
+use std::ptr::null_mut;
+#[cfg(not(feature = "loom"))]
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering;
+
+#[cfg(feature = "loom")]
+use loom::sync::atomic::AtomicPtr;
+
+use crate::ref_counted::RefCounted;
+use crate::{Guard, RawPtr, Tag};
+
+/// [`AtomicRaw`] does not own the underlying instance, allowing the user to control the lifetime of
+/// instances of type `T`.
+#[derive(Debug)]
+pub struct AtomicRaw<T> {
+    ptr: AtomicPtr<RefCounted<T>>,
+}
+
+impl<T> AtomicRaw<T> {
+    /// Creates a null [`AtomicRaw`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::AtomicRaw;
+    ///
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    /// ```
+    #[cfg(not(feature = "loom"))]
+    #[inline]
+    #[must_use]
+    pub const fn null() -> Self {
+        let ptr: std::sync::atomic::AtomicPtr<RefCounted<T>> = AtomicPtr::new(null_mut());
+        Self { ptr }
+    }
+
+    /// Creates a null [`AtomicRaw`].
+    #[cfg(feature = "loom")]
+    #[inline]
+    #[must_use]
+    pub fn null() -> Self {
+        let ptr: loom::sync::atomic::AtomicPtr<RefCounted<T>> = AtomicPtr::new(null_mut());
+        Self { ptr }
+    }
+
+    /// Returns `true` if the [`AtomicRaw`] is null.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicRaw, Tag};
+    ///
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    /// assert!(atomic_raw.is_null(Relaxed));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn is_null(&self, order: Ordering) -> bool {
+        Tag::unset_tag(self.ptr.load(order)).is_null()
+    }
+
+    /// Loads a pointer value from the [`AtomicRaw`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicRaw, Guard, Owned, RawPtr};
+    ///
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    /// let guard = Guard::new();
+    /// let owned = Owned::new(11);
+    /// let ptr: RawPtr<usize> = owned.get_guarded_ptr(&guard).into();
+    /// atomic_raw.store(ptr, Relaxed, &guard);
+    ///
+    /// assert_eq!(ptr, atomic_raw.load(Relaxed, &guard));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn load<'g>(&self, order: Ordering, _guard: &'g Guard) -> RawPtr<'g, T> {
+        RawPtr::from(self.ptr.load(order))
+    }
+
+    /// Stores a pointer value into the [`AtomicRaw`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicRaw, Guard, Owned, RawPtr};
+    ///
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    ///
+    /// let guard = Guard::new();
+    /// let owned = Owned::new(11);
+    /// let ptr: RawPtr<usize> = owned.get_guarded_ptr(&guard).into();
+    /// atomic_raw.store(ptr, Relaxed, &guard);
+    ///
+    /// // Make sure to reset `atomic_raw` before dropping `owned`.
+    /// atomic_raw.swap(RawPtr::null(), Relaxed, &guard);
+    /// drop(owned);
+    /// ```
+    #[inline]
+    pub fn store<'g>(&self, ptr: RawPtr<'g, T>, order: Ordering, _guard: &'g Guard) {
+        self.ptr.store(ptr.underlying_ptr().cast_mut(), order);
+    }
+
+    /// Stores the given value into the [`AtomicRaw`] and returns the original value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicRaw, Guard, Owned, RawPtr};
+    ///
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    ///
+    /// let guard = Guard::new();
+    /// let owned = Owned::new(11);
+    /// let ptr: RawPtr<usize> = owned.get_guarded_ptr(&guard).into();
+    /// atomic_raw.store(ptr, Relaxed, &guard);
+    ///
+    /// let new_owned = Owned::new(11);
+    /// let new_ptr: RawPtr<usize> = owned.get_guarded_ptr(&guard).into();
+    /// let swapped = atomic_raw.swap(new_ptr, Relaxed, &guard);
+    /// assert_eq!(swapped, ptr);
+    ///
+    /// // Make sure to reset `atomic_raw` before dropping `owned`.
+    /// atomic_raw.swap(RawPtr::null(), Relaxed, &guard);
+    /// drop(owned);
+    /// ```
+    #[inline]
+    pub fn swap<'g>(
+        &self,
+        new: RawPtr<'g, T>,
+        order: Ordering,
+        _guard: &'g Guard,
+    ) -> RawPtr<'g, T> {
+        let desired = new.underlying_ptr().cast_mut();
+        RawPtr::from(self.ptr.swap(desired, order))
+    }
+
+    /// Returns its [`Tag`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{AtomicRaw, Tag};
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// let atomic_owned: AtomicRaw<usize> = AtomicRaw::null();
+    /// assert_eq!(atomic_owned.tag(Relaxed), Tag::None);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn tag(&self, order: Ordering) -> Tag {
+        Tag::into_tag(self.ptr.load(order))
+    }
+
+    /// Fetches the [`RawPtr`], and applies a function to it that returns an optional
+    /// new [`RawPtr`].
+    ///
+    /// Returns the previous [`RawPtr`] if the function returned `Some(new_ptr)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the previous [`RawPtr`] if the function returned `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicRaw, Guard, Owned, RawPtr};
+    ///
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    ///
+    /// let guard = Guard::new();
+    /// let owned = Owned::new(11);
+    /// let ptr: RawPtr<usize> = owned.get_guarded_ptr(&guard).into();
+    /// atomic_raw.store(ptr, Relaxed, &guard);
+    ///
+    /// assert_eq!(atomic_raw.fetch_update(Relaxed, Relaxed, |_| None, &guard), Err(ptr));
+    /// assert_eq!(
+    ///     atomic_raw.fetch_update(Relaxed, Relaxed, |_| Some(RawPtr::null()), &guard),
+    ///     Ok(ptr)
+    /// );
+    /// ```
+    #[inline]
+    pub fn fetch_update<'g, F: FnMut(RawPtr<'g, T>) -> Option<RawPtr<'g, T>>>(
+        &self,
+        set_order: Ordering,
+        fetch_order: Ordering,
+        mut f: F,
+        _guard: &'g Guard,
+    ) -> Result<RawPtr<'g, T>, RawPtr<'g, T>> {
+        self.ptr
+            .fetch_update(set_order, fetch_order, |raw| {
+                let result = f(RawPtr::from(raw));
+                result.map(|ptr| ptr.underlying_ptr().cast_mut())
+            })
+            .map_err(|raw| RawPtr::from(raw))
+            .map(|raw| RawPtr::from(raw))
+    }
+
+    /// Stores `new` into the [`AtomicRaw`] if the current [`RawPtr`] is the same as `current`.
+    ///
+    /// Returns the previously held [`RawPtr`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the previous [`RawPtr`] if the supplied [`RawPtr`] did not equal to `current`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{AtomicRaw, Guard, Owned, RawPtr};
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    ///
+    /// let guard = Guard::new();
+    /// let owned = Owned::new(11);
+    /// let ptr: RawPtr<usize> = owned.get_guarded_ptr(&guard).into();
+    ///
+    /// assert_eq!(
+    ///     unsafe { atomic_raw.compare_exchange(ptr, RawPtr::null(), Relaxed, Relaxed, &guard) },
+    ///     Err(RawPtr::null())
+    /// );
+    /// assert_eq!(
+    ///     unsafe { atomic_raw.compare_exchange(RawPtr::null(), ptr, Relaxed, Relaxed, &guard) },
+    ///     Ok(RawPtr::null())
+    /// );
+    /// ```
+    #[inline]
+    pub fn compare_exchange<'g>(
+        &self,
+        current: RawPtr<'g, T>,
+        new: RawPtr<'g, T>,
+        success: Ordering,
+        failure: Ordering,
+        _guard: &'g Guard,
+    ) -> Result<RawPtr<'g, T>, RawPtr<'g, T>> {
+        self.ptr
+            .compare_exchange(
+                current.underlying_ptr().cast_mut(),
+                new.underlying_ptr().cast_mut(),
+                success,
+                failure,
+            )
+            .map_err(|raw| RawPtr::from(raw))
+            .map(|raw| RawPtr::from(raw))
+    }
+}
+
+impl<T> Default for AtomicRaw<T> {
+    #[inline]
+    fn default() -> Self {
+        Self::null()
+    }
+}
+
+unsafe impl<T: Send> Send for AtomicRaw<T> {}
+
+unsafe impl<T: Send + Sync> Sync for AtomicRaw<T> {}
+
+impl<T: UnwindSafe> UnwindSafe for AtomicRaw<T> {}

@@ -108,8 +108,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Tag};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::null();
     /// atomic_shared.update_tag_if(Tag::Both, |p| p.tag() == Tag::None, Relaxed, Relaxed);
@@ -126,8 +127,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Guard};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Guard};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(11);
     /// let guard = Guard::new();
@@ -145,8 +147,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Guard, Shared, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Guard, Shared, Tag};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(14);
     /// let guard = Guard::new();
@@ -179,8 +182,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Tag};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::null();
     /// assert_eq!(atomic_shared.tag(Relaxed), Tag::None);
@@ -198,8 +202,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Tag};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::null();
     /// assert!(atomic_shared.update_tag_if(Tag::Both, |p| p.tag() == Tag::None, Relaxed, Relaxed));
@@ -235,8 +240,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Guard, Shared, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Guard, Shared, Tag};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(17);
     /// let guard = Guard::new();
@@ -277,7 +283,7 @@ impl<T> AtomicShared<T> {
         )
         .cast_mut();
         match self.ptr.compare_exchange(
-            current.as_underlying_ptr().cast_mut(),
+            current.underlying_ptr().cast_mut(),
             desired,
             success,
             failure,
@@ -304,8 +310,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Guard, Shared, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Guard, Shared, Tag};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(17);
     /// let guard = Guard::new();
@@ -340,7 +347,7 @@ impl<T> AtomicShared<T> {
         )
         .cast_mut();
         match self.ptr.compare_exchange_weak(
-            current.as_underlying_ptr().cast_mut(),
+            current.underlying_ptr().cast_mut(),
             desired,
             success,
             failure,
@@ -362,8 +369,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Guard};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Guard};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(59);
     /// let guard = Guard::new();
@@ -385,8 +393,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Guard, Shared};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Guard, Shared};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(47);
     /// let guard = Guard::new();
@@ -413,8 +422,9 @@ impl<T> AtomicShared<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{AtomicShared, Shared};
     /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicShared, Shared};
     ///
     /// let atomic_shared: AtomicShared<usize> = AtomicShared::new(55);
     /// let shared: Shared<usize> = atomic_shared.into_shared(Relaxed).unwrap();
