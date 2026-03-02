@@ -1,4 +1,3 @@
-use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::rc::Rc;
@@ -324,10 +323,10 @@ fn atomic_raw() {
     let atomic_raw = AtomicRaw::null();
     assert!(!DESTROYED.load(Relaxed));
 
-    let owned = ManuallyDrop::new(Owned::new(A(AtomicUsize::new(1), 1, &DESTROYED)));
+    let owned = Owned::new(A(AtomicUsize::new(1), 1, &DESTROYED));
 
     let guard = Guard::new();
-    let ptr: RawPtr<A> = owned.get_guarded_ptr(&guard).into();
+    let ptr = owned.into_raw(&guard);
 
     assert!(
         atomic_raw
@@ -362,7 +361,7 @@ fn atomic_raw() {
             .is_err()
     );
 
-    let owned_copy = unsafe { ptr.into_ptr(&guard).into_owned().unwrap() };
+    let owned_copy = unsafe { ptr.into_owned().unwrap() };
     drop(owned_copy);
     drop(guard);
 

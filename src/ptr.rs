@@ -3,8 +3,6 @@ use std::panic::UnwindSafe;
 use std::sync::atomic::Ordering::Relaxed;
 use std::{ptr, ptr::NonNull};
 
-use crate::Owned;
-
 use super::ref_counted::RefCounted;
 use super::{Shared, Tag};
 
@@ -263,41 +261,6 @@ impl<'g, T> Ptr<'g, T> {
                     return Some(Shared::from(ptr));
                 }
             }
-        }
-        None
-    }
-
-    /// Converts itself into an [`Owned`] without checking the reference count.
-    ///
-    /// # Safety
-    ///
-    /// The pointed-to instance must be valid for the lifetime `'g`, and the returned [`Owned`]
-    /// should be unique or must be forgotten through [`forget`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::mem::forget;
-    ///
-    /// use sdd::{Guard, Owned, RawPtr};
-    ///
-    /// let owned: Owned<usize> = Owned::new(83);
-    /// let guard = Guard::new();
-    /// let ptr = owned.get_guarded_ptr(&guard);
-    /// let owned_copied = unsafe { ptr.into_owned().unwrap() };
-    /// assert_eq!(*owned_copied, 83);
-    ///
-    /// drop(owned);
-    /// drop(guard);
-    ///
-    /// // Accessing `owned_copied` after dropping `guard` leads to undefined behavior.
-    /// forget(owned_copied);
-    /// ```
-    #[inline]
-    #[must_use]
-    pub unsafe fn into_owned(self) -> Option<Owned<T>> {
-        if let Some(ptr) = NonNull::new(Tag::unset_tag(self.ptr).cast_mut()) {
-            return Some(Owned::from(ptr));
         }
         None
     }

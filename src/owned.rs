@@ -4,7 +4,7 @@ use std::panic::UnwindSafe;
 use std::ptr::NonNull;
 
 use super::ref_counted::RefCounted;
-use super::{Guard, Ptr};
+use super::{Guard, Ptr, RawPtr};
 
 /// [`Owned`] uniquely owns an instance.
 ///
@@ -194,6 +194,28 @@ impl<T> Owned<T> {
     #[must_use]
     pub const fn as_non_null_ptr(&self) -> NonNull<T> {
         RefCounted::inst_non_null_ptr(self.ptr)
+    }
+
+    /// Converts itself into a [`RawPtr`].
+    ///
+    /// The returned [`RawPtr`] must be converted back to [`Owned`] to avoid a memory leak.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{Guard, Owned};
+    ///
+    /// let owned: Owned<usize> = Owned::new(10);
+    ///
+    /// let guard = Guard::new();
+    /// let ptr = owned.into_raw(&guard);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn into_raw(self, _guard: &'_ Guard) -> RawPtr<'_, T> {
+        let ptr = RawPtr::from(self.ptr.as_ptr());
+        forget(self);
+        ptr
     }
 
     /// Drops the instance immediately.
