@@ -10,23 +10,33 @@ The delayed deallocation algorithm is based on a variant of epoch-based reclamat
 ## Features
 
 * Lock-free epoch-based reclamation.
+* Provides both managed and unmanaged pointer types.
 * [`Loom`](https://crates.io/crates/loom) support: `features = ["loom"]`.
 
 ## Examples
 
-This crate can be used _without an `unsafe` block_.
+* `AtomicOwned` and `Owned` for managed instances.
+* `AtomicShared` and `Shared` for reference counted instances.
+* `AtomicRaw` and `Owned` for manual pointer operations.
 
 ```rust
 use sdd::{suspend, AtomicOwned, AtomicRaw, AtomicShared, Guard, Owned, Ptr, RawPtr, Shared, Tag};
 use std::sync::atomic::Ordering::Relaxed;
 
-// `atomic_shared` holds a strong reference to `17`.
+// `AtomicShared<T>` and `Shared<T>` are smart pointers that retain shared ownership of an instance
+// of type `T`.
+//
+// `atomic_shared` holds a reference to `17`.
 let atomic_shared: AtomicShared<usize> = AtomicShared::new(17);
 
+// `AtomicOwned<T>` and `Owned<T>` are smart pointers that exclusively own an instance of type `T`.
+//
 // `atomic_owned` owns `19`.
 let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(19);
 
-// `atomic_raw` can be used to emulate raw pointer operations for more flexibility.
+// `AtomicRaw` is analogous to `AtomicPtr` in the standard library.
+//
+// `atomic_raw` can be used for raw pointer operations.
 let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
 
 // `guard` prevents the garbage collector from dropping reachable instances.
@@ -66,8 +76,9 @@ drop(prev);
 let shared: Shared<usize> = atomic_shared.into_shared(Relaxed).unwrap();
 assert_eq!(*shared, 19);
 
-// `ptr` can be converted into a `RawPtr` and set to `atomic_raw`.
-let raw_ptr: RawPtr<usize> = ptr.into();
+// `Owned` can be converted into a `RawPtr` and set to `atomic_raw`.
+let owned = Owned::new(7);
+let raw_ptr = owned.into_raw(&guard);
 atomic_raw.store(raw_ptr, Relaxed, &guard);
 
 // `18` and `19` will be garbage-collected later.
@@ -80,8 +91,12 @@ assert_eq!(*ptr.as_ref().unwrap(), 17);
 // `17` can also be accssed through `atomic_raw`.
 let raw_ptr = atomic_raw.load(Relaxed, &guard);
 
-// Using a `RawPtr` is unsafe.
-assert_eq!(unsafe { *raw_ptr.into_ptr(&guard).as_ref().unwrap() }, 17);
+// Using an `RawPtr` requires an `unsafe` block.
+assert_eq!(unsafe { *raw_ptr.into_ptr(&guard).as_ref().unwrap() }, 7);
+
+// `RawPtr` can be converted into `Owned`.
+let owned = unsafe { raw_ptr.into_owned().unwrap() };
+drop(owned);
 
 // Execution of a closure can be deferred until all the current readers are gone.
 guard.defer_execute(|| println!("deferred"));

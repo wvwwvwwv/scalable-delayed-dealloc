@@ -209,6 +209,7 @@ impl<T> Owned<T> {
     ///
     /// let guard = Guard::new();
     /// let ptr = owned.into_raw(&guard);
+    /// drop(unsafe { ptr.into_owned() });
     /// ```
     #[inline]
     #[must_use]

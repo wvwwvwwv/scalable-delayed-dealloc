@@ -12,6 +12,9 @@ use crate::{Guard, RawPtr, Tag};
 
 /// [`AtomicRaw`] does not own the underlying instance, allowing the user to control the lifetime of
 /// instances of type `T`.
+///
+/// [`AtomicRaw`] does not own the pointed-to instance, and the user needs to convert the pointer
+/// into an [`Owned`] through [`RawPtr::into_owned`] in order to reclaim the memory.
 #[derive(Debug)]
 pub struct AtomicRaw<T> {
     ptr: AtomicPtr<RefCounted<T>>,
@@ -78,6 +81,7 @@ impl<T> AtomicRaw<T> {
     /// atomic_raw.store(ptr, Relaxed, &guard);
     ///
     /// assert_eq!(ptr, atomic_raw.load(Relaxed, &guard));
+    /// drop(unsafe { ptr.into_owned() });
     /// ```
     #[inline]
     #[must_use]
@@ -100,6 +104,7 @@ impl<T> AtomicRaw<T> {
     /// let owned = Owned::new(11);
     /// let ptr = owned.into_raw(&guard);
     /// atomic_raw.store(ptr, Relaxed, &guard);
+    /// drop(unsafe { ptr.into_owned() });
     /// ```
     #[inline]
     pub fn store<'g>(&self, ptr: RawPtr<'g, T>, order: Ordering, _guard: &'g Guard) {
@@ -126,6 +131,7 @@ impl<T> AtomicRaw<T> {
     /// let new_ptr = new_owned.into_raw(&guard);
     /// let swapped = atomic_raw.swap(new_ptr, Relaxed, &guard);
     /// assert_eq!(unsafe { *swapped.into_owned().unwrap() }, 11);
+    /// drop(unsafe { new_ptr.into_owned() });
     /// ```
     #[inline]
     pub fn swap<'g>(
@@ -183,6 +189,7 @@ impl<T> AtomicRaw<T> {
     ///     atomic_raw.fetch_update(Relaxed, Relaxed, |_| Some(RawPtr::null()), &guard),
     ///     Ok(ptr)
     /// );
+    /// drop(unsafe { ptr.into_owned() });
     /// ```
     #[inline]
     pub fn fetch_update<'g, F: FnMut(RawPtr<'g, T>) -> Option<RawPtr<'g, T>>>(
@@ -229,6 +236,7 @@ impl<T> AtomicRaw<T> {
     ///     unsafe { atomic_raw.compare_exchange(RawPtr::null(), ptr, Relaxed, Relaxed, &guard) },
     ///     Ok(RawPtr::null())
     /// );
+    /// drop(unsafe { ptr.into_owned() });
     /// ```
     #[inline]
     pub fn compare_exchange<'g>(

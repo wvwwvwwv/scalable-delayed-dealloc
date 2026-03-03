@@ -157,9 +157,9 @@ impl<'g, T> RawPtr<'g, T> {
     ///
     /// let owned: Owned<usize> = Owned::new(83);
     /// let guard = Guard::new();
-    /// let ptr: RawPtr<usize> = owned.get_guarded_ptr(&guard).into();
-    /// let ptr: Ptr<usize> = unsafe { ptr.into_ptr(&guard) };
-    /// assert_eq!(ptr.as_ref(), Some(&83));
+    /// let ptr = owned.into_raw(&guard);
+    /// assert_eq!(unsafe { ptr.into_ptr(&guard).as_ref() }, Some(&83));
+    /// drop(unsafe { ptr.into_owned() });
     /// ```
     #[inline]
     #[must_use]
@@ -167,7 +167,7 @@ impl<'g, T> RawPtr<'g, T> {
         Ptr::from(self.ptr)
     }
 
-    /// Converts itself into an [`Owned`] without checking the reference count.
+    /// Converts itself into an [`Owned`].
     ///
     /// # Safety
     ///
@@ -237,16 +237,6 @@ impl<T> Default for RawPtr<'_, T> {
 }
 
 impl<T> Eq for RawPtr<'_, T> {}
-
-impl<'g, T> From<Ptr<'g, T>> for RawPtr<'g, T> {
-    #[inline]
-    fn from(ptr: Ptr<'g, T>) -> Self {
-        Self {
-            ptr: ptr.underlying_ptr(),
-            _phantom: PhantomData,
-        }
-    }
-}
 
 impl<T> PartialEq for RawPtr<'_, T> {
     #[inline]
