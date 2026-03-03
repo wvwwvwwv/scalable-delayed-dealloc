@@ -1,6 +1,6 @@
 # Changelog
 
-4.7.0
+4.7.0 - 4.7.1
 
 * Add `AtomicRaw` and `RawPtr` for atomic raw pointer operations.
 

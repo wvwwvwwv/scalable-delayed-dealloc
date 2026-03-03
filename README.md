@@ -78,7 +78,7 @@ assert_eq!(*shared, 19);
 
 // `Owned` can be converted into a `RawPtr` and set to `atomic_raw`.
 let owned = Owned::new(7);
-let raw_ptr = owned.into_raw(&guard);
+let raw_ptr = owned.into_raw();
 atomic_raw.store(raw_ptr, Relaxed, &guard);
 
 // `18` and `19` will be garbage-collected later.
@@ -92,7 +92,7 @@ assert_eq!(*ptr.as_ref().unwrap(), 17);
 let raw_ptr = atomic_raw.load(Relaxed, &guard);
 
 // Using an `RawPtr` requires an `unsafe` block.
-assert_eq!(unsafe { *raw_ptr.into_ptr(&guard).as_ref().unwrap() }, 7);
+assert_eq!(unsafe { *raw_ptr.into_ptr().as_ref().unwrap() }, 7);
 
 // `RawPtr` can be converted into `Owned`.
 let owned = unsafe { Owned::from_raw(raw_ptr).unwrap() };

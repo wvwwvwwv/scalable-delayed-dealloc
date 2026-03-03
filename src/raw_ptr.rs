@@ -3,7 +3,7 @@ use std::panic::UnwindSafe;
 use std::ptr;
 
 use super::ref_counted::RefCounted;
-use super::{Guard, Ptr, Tag};
+use super::{Ptr, Tag};
 
 /// [`RawPtr`] is a raw pointer where the lifetime of the pointed-to instance is not managed.
 ///
@@ -153,17 +153,16 @@ impl<'g, T> RawPtr<'g, T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{Guard, Owned, Ptr};
+    /// use sdd::Owned;
     ///
     /// let owned: Owned<usize> = Owned::new(83);
-    /// let guard = Guard::new();
-    /// let ptr = owned.into_raw(&guard);
-    /// assert_eq!(unsafe { ptr.into_ptr(&guard).as_ref() }, Some(&83));
+    /// let ptr = owned.into_raw();
+    /// assert_eq!(unsafe { ptr.into_ptr().as_ref() }, Some(&83));
     /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
     #[must_use]
-    pub const unsafe fn into_ptr(self, _guard: &'g Guard) -> Ptr<'g, T> {
+    pub const unsafe fn into_ptr(self) -> Ptr<'g, T> {
         Ptr::from(self.ptr)
     }
 

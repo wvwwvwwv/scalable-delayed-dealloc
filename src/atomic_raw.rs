@@ -22,6 +22,37 @@ pub struct AtomicRaw<T> {
 }
 
 impl<T> AtomicRaw<T> {
+    /// Creates a null [`AtomicRaw`] from a [`RawPtr`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{AtomicRaw, Owned};
+    ///
+    /// let owned = Owned::new(11);
+    /// let ptr = owned.into_raw();
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::new(ptr);
+    /// drop(unsafe { Owned::from_raw(ptr) });
+    /// ```
+    #[cfg(not(feature = "loom"))]
+    #[inline]
+    #[must_use]
+    pub const fn new(ptr: RawPtr<'_, T>) -> Self {
+        let ptr: std::sync::atomic::AtomicPtr<RefCounted<T>> =
+            AtomicPtr::new(ptr.underlying_ptr().cast_mut());
+        Self { ptr }
+    }
+
+    /// Creates a null [`AtomicRaw`] from a [`RawPtr`].
+    #[cfg(feature = "loom")]
+    #[inline]
+    #[must_use]
+    pub fn new(ptr: RawPtr<'_, T>) -> Self {
+        let ptr: loom::sync::atomic::AtomicPtr<RefCounted<T>> =
+            AtomicPtr::new(ptr.underlying_ptr().cast_mut());
+        Self { ptr }
+    }
+
     /// Creates a null [`AtomicRaw`].
     ///
     /// # Examples
@@ -78,7 +109,7 @@ impl<T> AtomicRaw<T> {
     /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
     /// let guard = Guard::new();
     /// let owned = Owned::new(11);
-    /// let ptr = owned.into_raw(&guard);
+    /// let ptr = owned.into_raw();
     /// atomic_raw.store(ptr, Relaxed, &guard);
     ///
     /// assert_eq!(ptr, atomic_raw.load(Relaxed, &guard));
@@ -103,7 +134,7 @@ impl<T> AtomicRaw<T> {
     ///
     /// let guard = Guard::new();
     /// let owned = Owned::new(11);
-    /// let ptr = owned.into_raw(&guard);
+    /// let ptr = owned.into_raw();
     /// atomic_raw.store(ptr, Relaxed, &guard);
     /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
@@ -125,11 +156,11 @@ impl<T> AtomicRaw<T> {
     ///
     /// let guard = Guard::new();
     /// let owned = Owned::new(11);
-    /// let ptr = owned.into_raw(&guard);
+    /// let ptr = owned.into_raw();
     /// atomic_raw.store(ptr, Relaxed, &guard);
     ///
     /// let new_owned = Owned::new(17);
-    /// let new_ptr = new_owned.into_raw(&guard);
+    /// let new_ptr = new_owned.into_raw();
     /// let swapped = atomic_raw.swap(new_ptr, Relaxed, &guard);
     /// assert_eq!(unsafe { *Owned::from_raw(swapped).unwrap() }, 11);
     /// drop(unsafe { Owned::from_raw(new_ptr) });
@@ -185,7 +216,7 @@ impl<T> AtomicRaw<T> {
     ///
     /// let guard = Guard::new();
     /// let owned = Owned::new(11);
-    /// let ptr = owned.into_raw(&guard);
+    /// let ptr = owned.into_raw();
     /// atomic_raw.store(ptr, Relaxed, &guard);
     ///
     /// assert_eq!(atomic_raw.fetch_update(Relaxed, Relaxed, |_| None, &guard), Err(ptr));
@@ -230,7 +261,7 @@ impl<T> AtomicRaw<T> {
     ///
     /// let guard = Guard::new();
     /// let owned = Owned::new(11);
-    /// let ptr = owned.into_raw(&guard);
+    /// let ptr = owned.into_raw();
     ///
     /// assert_eq!(
     ///     unsafe { atomic_raw.compare_exchange(ptr, RawPtr::null(), Relaxed, Relaxed, &guard) },

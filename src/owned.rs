@@ -204,17 +204,15 @@ impl<T> Owned<T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{Guard, Owned};
+    /// use sdd::Owned;
     ///
     /// let owned: Owned<usize> = Owned::new(10);
-    ///
-    /// let guard = Guard::new();
-    /// let ptr = owned.into_raw(&guard);
+    /// let ptr = owned.into_raw();
     /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
     #[must_use]
-    pub const fn into_raw(self, _guard: &'_ Guard) -> RawPtr<'_, T> {
+    pub const fn into_raw<'g>(self) -> RawPtr<'g, T> {
         let ptr = RawPtr::from(self.ptr.as_ptr());
         forget(self);
         ptr
@@ -234,20 +232,18 @@ impl<T> Owned<T> {
     /// ```
     /// use std::mem::forget;
     ///
-    /// use sdd::{Guard, Owned};
+    /// use sdd::Owned;
     ///
     /// let owned: Owned<usize> = Owned::new(83);
-    /// let guard = Guard::new();
-    /// let ptr = owned.into_raw(&guard);
+    /// let ptr = owned.into_raw();
     /// let owned = unsafe { Owned::from_raw(ptr).unwrap() };
     /// let owned_copy = unsafe { Owned::from_raw(ptr).unwrap() };
     /// assert_eq!(*owned, 83);
     /// assert_eq!(*owned_copy, 83);
     ///
     /// drop(owned);
-    /// drop(guard);
     ///
-    /// // Accessing `owned_copy` after dropping `owned` and `guard` leads to undefined behavior.
+    /// // Accessing `owned_copy` after dropping `owned` may lead to undefined behavior.
     /// forget(owned_copy);
     /// ```
     #[inline]

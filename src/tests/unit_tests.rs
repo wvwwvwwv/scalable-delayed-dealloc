@@ -326,7 +326,7 @@ fn atomic_raw() {
     let owned = Owned::new(A(AtomicUsize::new(1), 1, &DESTROYED));
 
     let guard = Guard::new();
-    let ptr = owned.into_raw(&guard);
+    let ptr = owned.into_raw();
 
     assert!(
         atomic_raw
