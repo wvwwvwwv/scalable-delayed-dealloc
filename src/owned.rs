@@ -4,7 +4,7 @@ use std::panic::UnwindSafe;
 use std::ptr::NonNull;
 
 use super::ref_counted::RefCounted;
-use super::{Guard, Ptr, RawPtr};
+use super::{Guard, Ptr, RawPtr, Tag};
 
 /// [`Owned`] uniquely owns an instance.
 ///
@@ -198,7 +198,8 @@ impl<T> Owned<T> {
 
     /// Converts itself into a [`RawPtr`].
     ///
-    /// The returned [`RawPtr`] must be converted back to [`Owned`] to avoid a memory leak.
+    /// The returned [`RawPtr`] must be converted back to [`Owned`] through [`Self::from_raw`] to
+    /// avoid a memory leak.
     ///
     /// # Examples
     ///
@@ -209,7 +210,7 @@ impl<T> Owned<T> {
     ///
     /// let guard = Guard::new();
     /// let ptr = owned.into_raw(&guard);
-    /// drop(unsafe { ptr.into_owned() });
+    /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
     #[must_use]
@@ -217,6 +218,43 @@ impl<T> Owned<T> {
         let ptr = RawPtr::from(self.ptr.as_ptr());
         forget(self);
         ptr
+    }
+
+    /// Constructs an [`Owned`] from a [`RawPtr`].
+    ///
+    /// # Safety
+    ///
+    /// The pointed-to instance must be valid for the lifetime `'g`, and the returned [`Owned`]
+    /// should be unique or must be forgotten through [`forget`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::mem::forget;
+    ///
+    /// use sdd::{Guard, Owned};
+    ///
+    /// let owned: Owned<usize> = Owned::new(83);
+    /// let guard = Guard::new();
+    /// let ptr = owned.into_raw(&guard);
+    /// let owned = unsafe { Owned::from_raw(ptr).unwrap() };
+    /// let owned_copy = unsafe { Owned::from_raw(ptr).unwrap() };
+    /// assert_eq!(*owned, 83);
+    /// assert_eq!(*owned_copy, 83);
+    ///
+    /// drop(owned);
+    /// drop(guard);
+    ///
+    /// // Accessing `owned_copy` after dropping `owned` and `guard` leads to undefined behavior.
+    /// forget(owned_copy);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub unsafe fn from_raw(ptr: RawPtr<'_, T>) -> Option<Self> {
+        if let Some(ptr) = NonNull::new(Tag::unset_tag(ptr.underlying_ptr()).cast_mut()) {
+            return Some(Owned::from(ptr));
+        }
+        None
     }
 
     /// Drops the instance immediately.

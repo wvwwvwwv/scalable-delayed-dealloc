@@ -148,15 +148,25 @@ impl Collector {
                 // of the two `scan` events must have observed that the thread was active (this
                 // cannot be achieved by `Release-Acquire` relationships), preventing the global
                 // epoch from advancing more than once; if the latter, trivial.
-                (*collector_ptr.as_ptr())
-                    .state
-                    .store(new_epoch.into(), Relaxed);
-
-                // The fence is translated into `mfence` which was considered to be slower than
-                // `lock cmpxchg` on `x86`, however the performance difference is negligible in
-                // recent CPU architectures: on `Sapphire Rapids`, `mfence` is as fast as
-                // `lock cmpxchg`.
-                fence(SeqCst);
+                if cfg!(feature = "loom")
+                    || cfg!(miri)
+                    || cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
+                {
+                    (*collector_ptr.as_ptr())
+                        .state
+                        .store(new_epoch.into(), Relaxed);
+                    fence(SeqCst);
+                } else {
+                    // This special optimization is excerpted from {}
+                    // [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/).
+                    //
+                    // The rationale behind the code is, it compiles to `lock xchg` that
+                    // practically acts as a full memory barrier on `x86` which is generally faster
+                    // than `mfence`.
+                    (*collector_ptr.as_ptr())
+                        .state
+                        .swap(new_epoch.into(), SeqCst);
+                }
 
                 if (*collector_ptr.as_ptr()).announcement != new_epoch {
                     (*collector_ptr.as_ptr()).announcement = new_epoch;

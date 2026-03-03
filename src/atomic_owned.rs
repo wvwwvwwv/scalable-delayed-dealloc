@@ -8,8 +8,8 @@ use std::sync::atomic::Ordering::{self, Relaxed};
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicPtr;
 
-use crate::ref_counted::RefCounted;
-use crate::{Guard, Owned, Ptr, Tag};
+use super::ref_counted::RefCounted;
+use super::{Guard, Owned, Ptr, Tag};
 
 /// [`AtomicOwned`] owns the underlying instance, and allows users to perform atomic operations
 /// on the pointer to it.

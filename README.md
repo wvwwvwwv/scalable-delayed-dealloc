@@ -5,7 +5,7 @@
 
 A scalable lock-free delayed memory reclaimer that emulates garbage collection by keeping track of memory reachability.
 
-The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/), however, users will find `sdd` more straightforward to use as `sdd` provides smart pointer types along with raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` retire the contained value when the last reference is dropped.
+The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users will find `sdd` more straightforward to use as `sdd` provides smart pointer types along with raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` retire the contained value when the last reference is dropped.
 
 ## Features
 
@@ -88,14 +88,14 @@ drop(atomic_owned);
 // `17` is still valid as `guard` keeps the garbage collector from dropping it.
 assert_eq!(*ptr.as_ref().unwrap(), 17);
 
-// `17` can also be accssed through `atomic_raw`.
+// `17` can also be accessed through `atomic_raw`.
 let raw_ptr = atomic_raw.load(Relaxed, &guard);
 
 // Using an `RawPtr` requires an `unsafe` block.
 assert_eq!(unsafe { *raw_ptr.into_ptr(&guard).as_ref().unwrap() }, 7);
 
 // `RawPtr` can be converted into `Owned`.
-let owned = unsafe { raw_ptr.into_owned().unwrap() };
+let owned = unsafe { Owned::from_raw(raw_ptr).unwrap() };
 drop(owned);
 
 // Execution of a closure can be deferred until all the current readers are gone.

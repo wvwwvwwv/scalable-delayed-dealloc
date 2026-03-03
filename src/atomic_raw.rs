@@ -7,14 +7,15 @@ use std::sync::atomic::Ordering;
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicPtr;
 
-use crate::ref_counted::RefCounted;
-use crate::{Guard, RawPtr, Tag};
+use super::ref_counted::RefCounted;
+use super::{Guard, RawPtr, Tag};
 
 /// [`AtomicRaw`] does not own the underlying instance, allowing the user to control the lifetime of
 /// instances of type `T`.
 ///
 /// [`AtomicRaw`] does not own the pointed-to instance, and the user needs to convert the pointer
-/// into an [`Owned`] through [`RawPtr::into_owned`] in order to reclaim the memory.
+/// into an [`Owned`](super::Owned) through [`Owned::from_raw`](super::Owned::from_raw) in order to
+/// reclaim the memory.
 #[derive(Debug)]
 pub struct AtomicRaw<T> {
     ptr: AtomicPtr<RefCounted<T>>,
@@ -81,7 +82,7 @@ impl<T> AtomicRaw<T> {
     /// atomic_raw.store(ptr, Relaxed, &guard);
     ///
     /// assert_eq!(ptr, atomic_raw.load(Relaxed, &guard));
-    /// drop(unsafe { ptr.into_owned() });
+    /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
     #[must_use]
@@ -96,7 +97,7 @@ impl<T> AtomicRaw<T> {
     /// ```
     /// use std::sync::atomic::Ordering::Relaxed;
     ///
-    /// use sdd::{AtomicRaw, Guard, Owned, RawPtr};
+    /// use sdd::{AtomicRaw, Guard, Owned};
     ///
     /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
     ///
@@ -104,7 +105,7 @@ impl<T> AtomicRaw<T> {
     /// let owned = Owned::new(11);
     /// let ptr = owned.into_raw(&guard);
     /// atomic_raw.store(ptr, Relaxed, &guard);
-    /// drop(unsafe { ptr.into_owned() });
+    /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
     pub fn store<'g>(&self, ptr: RawPtr<'g, T>, order: Ordering, _guard: &'g Guard) {
@@ -118,7 +119,7 @@ impl<T> AtomicRaw<T> {
     /// ```
     /// use std::sync::atomic::Ordering::Relaxed;
     ///
-    /// use sdd::{AtomicRaw, Guard, Owned, RawPtr};
+    /// use sdd::{AtomicRaw, Guard, Owned};
     ///
     /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
     ///
@@ -130,8 +131,8 @@ impl<T> AtomicRaw<T> {
     /// let new_owned = Owned::new(17);
     /// let new_ptr = new_owned.into_raw(&guard);
     /// let swapped = atomic_raw.swap(new_ptr, Relaxed, &guard);
-    /// assert_eq!(unsafe { *swapped.into_owned().unwrap() }, 11);
-    /// drop(unsafe { new_ptr.into_owned() });
+    /// assert_eq!(unsafe { *Owned::from_raw(swapped).unwrap() }, 11);
+    /// drop(unsafe { Owned::from_raw(new_ptr) });
     /// ```
     #[inline]
     pub fn swap<'g>(
@@ -161,14 +162,17 @@ impl<T> AtomicRaw<T> {
         Tag::into_tag(self.ptr.load(order))
     }
 
-    /// Fetches the [`RawPtr`], and applies a function to it that returns an optional
+    /// Fetches the [`RawPtr`], and applies a closure to it that returns an optional
     /// new [`RawPtr`].
     ///
-    /// Returns the previous [`RawPtr`] if the function returned `Some(new_ptr)`.
+    /// The closure is applied to the current value. If it returns `Some(new_ptr)`, the atomic
+    /// pointer is updated to `new_ptr`, and it returns `Ok(prev_ptr)` containing the previous
+    /// pointer held before the update. If the closure returns `None`, the update is not performed
+    /// and the current value is returned as an `Err(prev_ptr)`
     ///
     /// # Errors
     ///
-    /// Returns the previous [`RawPtr`] if the function returned `None`.
+    /// Returns the previous [`RawPtr`] if the closure returned `None`.
     ///
     /// # Examples
     ///
@@ -189,7 +193,7 @@ impl<T> AtomicRaw<T> {
     ///     atomic_raw.fetch_update(Relaxed, Relaxed, |_| Some(RawPtr::null()), &guard),
     ///     Ok(ptr)
     /// );
-    /// drop(unsafe { ptr.into_owned() });
+    /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
     pub fn fetch_update<'g, F: FnMut(RawPtr<'g, T>) -> Option<RawPtr<'g, T>>>(
@@ -236,7 +240,7 @@ impl<T> AtomicRaw<T> {
     ///     unsafe { atomic_raw.compare_exchange(RawPtr::null(), ptr, Relaxed, Relaxed, &guard) },
     ///     Ok(RawPtr::null())
     /// );
-    /// drop(unsafe { ptr.into_owned() });
+    /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
     pub fn compare_exchange<'g>(

@@ -361,7 +361,7 @@ fn atomic_raw() {
             .is_err()
     );
 
-    let owned_copy = unsafe { ptr.into_owned().unwrap() };
+    let owned_copy = unsafe { Owned::from_raw(ptr).unwrap() };
     drop(owned_copy);
     drop(guard);
 

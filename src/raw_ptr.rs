@@ -1,9 +1,9 @@
 use std::marker::PhantomData;
 use std::panic::UnwindSafe;
-use std::ptr::{self, NonNull};
+use std::ptr;
 
 use super::ref_counted::RefCounted;
-use super::{Guard, Owned, Ptr, Tag};
+use super::{Guard, Ptr, Tag};
 
 /// [`RawPtr`] is a raw pointer where the lifetime of the pointed-to instance is not managed.
 ///
@@ -153,55 +153,18 @@ impl<'g, T> RawPtr<'g, T> {
     /// # Examples
     ///
     /// ```
-    /// use sdd::{Guard, Owned, Ptr, RawPtr};
+    /// use sdd::{Guard, Owned, Ptr};
     ///
     /// let owned: Owned<usize> = Owned::new(83);
     /// let guard = Guard::new();
     /// let ptr = owned.into_raw(&guard);
     /// assert_eq!(unsafe { ptr.into_ptr(&guard).as_ref() }, Some(&83));
-    /// drop(unsafe { ptr.into_owned() });
+    /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
     #[must_use]
     pub const unsafe fn into_ptr(self, _guard: &'g Guard) -> Ptr<'g, T> {
         Ptr::from(self.ptr)
-    }
-
-    /// Converts itself into an [`Owned`].
-    ///
-    /// # Safety
-    ///
-    /// The pointed-to instance must be valid for the lifetime `'g`, and the returned [`Owned`]
-    /// should be unique or must be forgotten through [`forget`](std::mem::forget).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::mem::forget;
-    ///
-    /// use sdd::{Guard, Owned, RawPtr};
-    ///
-    /// let owned: Owned<usize> = Owned::new(83);
-    /// let guard = Guard::new();
-    /// let ptr = owned.into_raw(&guard);
-    /// let owned_copied_1 = unsafe { ptr.into_owned().unwrap() };
-    /// let owned_copied_2 = unsafe { ptr.into_owned().unwrap() };
-    /// assert_eq!(*owned_copied_1, 83);
-    /// assert_eq!(*owned_copied_2, 83);
-    ///
-    /// drop(owned_copied_1);
-    /// drop(guard);
-    ///
-    /// // Accessing `owned_copied_2` after dropping `guard` leads to undefined behavior.
-    /// forget(owned_copied_2);
-    /// ```
-    #[inline]
-    #[must_use]
-    pub unsafe fn into_owned(self) -> Option<Owned<T>> {
-        if let Some(ptr) = NonNull::new(Tag::unset_tag(self.ptr).cast_mut()) {
-            return Some(Owned::from(ptr));
-        }
-        None
     }
 
     /// Creates a new [`RawPtr`] from a [`RefCounted`] pointer.
