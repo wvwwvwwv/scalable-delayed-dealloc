@@ -22,7 +22,7 @@ pub struct AtomicRaw<T> {
 }
 
 impl<T> AtomicRaw<T> {
-    /// Creates a null [`AtomicRaw`] from a [`RawPtr`].
+    /// Creates a new [`AtomicRaw`] from a [`RawPtr`].
     ///
     /// # Examples
     ///
@@ -43,7 +43,7 @@ impl<T> AtomicRaw<T> {
         Self { ptr }
     }
 
-    /// Creates a null [`AtomicRaw`] from a [`RawPtr`].
+    /// Creates a new [`AtomicRaw`] from a [`RawPtr`].
     #[cfg(feature = "loom")]
     #[inline]
     #[must_use]
