@@ -222,6 +222,8 @@ impl<T> Owned<T> {
 
     /// Constructs an [`Owned`] from a [`RawPtr`].
     ///
+    /// Returns `None` if the [`RawPtr`] is null.
+    ///
     /// # Safety
     ///
     /// The pointed-to instance must be valid for the lifetime `'g`, and the returned [`Owned`]
