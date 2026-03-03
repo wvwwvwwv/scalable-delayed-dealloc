@@ -2,7 +2,7 @@
 
 4.7.0
 
-* Add `AtomicRaw` and `RawPtr` for raw pointer operations.
+* Add `AtomicRaw` and `RawPtr` for atomic raw pointer operations.
 
 4.6.6 - 4.6.7
 

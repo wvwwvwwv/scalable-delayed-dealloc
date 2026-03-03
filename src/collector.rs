@@ -157,12 +157,11 @@ impl Collector {
                         .store(new_epoch.into(), Relaxed);
                     fence(SeqCst);
                 } else {
-                    // This special optimization is excerpted from {}
+                    // This special optimization is excerpted from
                     // [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/).
                     //
-                    // The rationale behind the code is, it compiles to `lock xchg` that
-                    // practically acts as a full memory barrier on `x86` which is generally faster
-                    // than `mfence`.
+                    // The rationale behind the code is, it compiles to `lock xchg` that practically
+                    // acts as a full memory barrier which is generally faster than `mfence`.
                     (*collector_ptr.as_ptr())
                         .state
                         .swap(new_epoch.into(), SeqCst);
