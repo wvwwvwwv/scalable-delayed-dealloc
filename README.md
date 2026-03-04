@@ -79,7 +79,7 @@ assert_eq!(*shared, 19);
 // `Owned` can be converted into a `RawPtr` and set to `atomic_raw`.
 let owned = Owned::new(7);
 let raw_ptr = owned.into_raw();
-atomic_raw.store(raw_ptr, Relaxed, &guard);
+atomic_raw.store(raw_ptr, Relaxed);
 
 // `18` and `19` will be garbage-collected later.
 drop(shared);

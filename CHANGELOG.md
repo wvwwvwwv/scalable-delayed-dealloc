@@ -1,5 +1,9 @@
 # Changelog
 
+4.7.2
+
+* API update: `AtomicRaw::store` no longer requires the caller to pass a reference to a `Guard`.
+
 4.7.0 - 4.7.1
 
 * Add `AtomicRaw` and `RawPtr` for atomic raw pointer operations.

@@ -110,7 +110,7 @@ impl<T> AtomicRaw<T> {
     /// let guard = Guard::new();
     /// let owned = Owned::new(11);
     /// let ptr = owned.into_raw();
-    /// atomic_raw.store(ptr, Relaxed, &guard);
+    /// atomic_raw.store(ptr, Relaxed);
     ///
     /// assert_eq!(ptr, atomic_raw.load(Relaxed, &guard));
     /// drop(unsafe { Owned::from_raw(ptr) });
@@ -128,18 +128,17 @@ impl<T> AtomicRaw<T> {
     /// ```
     /// use std::sync::atomic::Ordering::Relaxed;
     ///
-    /// use sdd::{AtomicRaw, Guard, Owned};
+    /// use sdd::{AtomicRaw, Owned};
     ///
     /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
     ///
-    /// let guard = Guard::new();
     /// let owned = Owned::new(11);
     /// let ptr = owned.into_raw();
-    /// atomic_raw.store(ptr, Relaxed, &guard);
+    /// atomic_raw.store(ptr, Relaxed);
     /// drop(unsafe { Owned::from_raw(ptr) });
     /// ```
     #[inline]
-    pub fn store<'g>(&self, ptr: RawPtr<'g, T>, order: Ordering, _guard: &'g Guard) {
+    pub fn store(&self, ptr: RawPtr<'_, T>, order: Ordering) {
         self.ptr.store(ptr.underlying_ptr().cast_mut(), order);
     }
 
@@ -157,7 +156,7 @@ impl<T> AtomicRaw<T> {
     /// let guard = Guard::new();
     /// let owned = Owned::new(11);
     /// let ptr = owned.into_raw();
-    /// atomic_raw.store(ptr, Relaxed, &guard);
+    /// atomic_raw.store(ptr, Relaxed);
     ///
     /// let new_owned = Owned::new(17);
     /// let new_ptr = new_owned.into_raw();
@@ -217,7 +216,7 @@ impl<T> AtomicRaw<T> {
     /// let guard = Guard::new();
     /// let owned = Owned::new(11);
     /// let ptr = owned.into_raw();
-    /// atomic_raw.store(ptr, Relaxed, &guard);
+    /// atomic_raw.store(ptr, Relaxed);
     ///
     /// assert_eq!(atomic_raw.fetch_update(Relaxed, Relaxed, |_| None, &guard), Err(ptr));
     /// assert_eq!(
