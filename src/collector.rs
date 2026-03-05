@@ -1,6 +1,6 @@
 use std::cell::UnsafeCell;
-use std::mem::{offset_of, take};
-use std::ptr::{self, NonNull, addr_of_mut, null_mut};
+use std::mem::offset_of;
+use std::ptr::{self, NonNull, addr_of_mut, null, null_mut, replace};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::fence;
@@ -287,7 +287,7 @@ impl Collector {
                 // any remaining garbage may be reclaimed by other threads.
                 collector.state.fetch_or(Collector::INVALID, Release);
                 unsafe {
-                    *local_collector_ptr = ptr::null_mut();
+                    *local_collector_ptr = null_mut();
                 }
                 mark_scan_enforced();
             }
@@ -301,9 +301,9 @@ impl Collector {
         unsafe {
             loop {
                 let garbage_queues = [
-                    take(&mut (*collector_ptr).prev_garbage_queue),
-                    take(&mut (*collector_ptr).garbage_queue),
-                    take(&mut (*collector_ptr).next_garbage_queue),
+                    replace(&raw mut (*collector_ptr).prev_garbage_queue, null_mut()),
+                    replace(&raw mut (*collector_ptr).garbage_queue, null_mut()),
+                    replace(&raw mut (*collector_ptr).next_garbage_queue, null_mut()),
                 ];
                 if !garbage_queues.iter().any(|q| !q.is_null()) {
                     break;
@@ -428,7 +428,7 @@ impl Collector {
             let _guard = ExitGuard::new((), |()| Self::unlock_chain());
 
             let known_epoch = (*collector_ptr.as_ptr()).state.load(Relaxed);
-            let mut prev_collector_ptr: *mut Collector = ptr::null_mut();
+            let mut prev_collector_ptr: *mut Collector = null_mut();
             while !current_collector_ptr.is_null() {
                 if collector_ptr.as_ptr() == current_collector_ptr {
                     prev_collector_ptr = current_collector_ptr;
@@ -515,7 +515,7 @@ impl Collector {
                     if Tag::unset_tag(p) == collector_head {
                         let tag = Tag::into_tag(p);
                         debug_assert!(tag == Tag::First || tag == Tag::Both);
-                        Some(Tag::update_tag(ptr::null::<Collector>(), tag).cast_mut())
+                        Some(Tag::update_tag(null::<Collector>(), tag).cast_mut())
                     } else {
                         None
                     }
@@ -607,7 +607,7 @@ impl Drop for CollectorAnchor {
                 }
 
                 Collector::clear::<true>(addr_of_mut!(temp_collector));
-                *local_collector_ptr = ptr::null_mut();
+                *local_collector_ptr = null_mut();
             });
         }
     }
@@ -628,12 +628,12 @@ fn mark_scan_enforced() {
 }
 
 thread_local! {
-    static LOCAL_COLLECTOR: UnsafeCell<*mut Collector> = const { UnsafeCell::new(ptr::null_mut()) };
+    static LOCAL_COLLECTOR: UnsafeCell<*mut Collector> = const { UnsafeCell::new(null_mut()) };
     static COLLECTOR_ANCHOR: CollectorAnchor = const { CollectorAnchor };
 }
 
 /// The global and default [`CollectorRoot`].
 static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
     epoch: AtomicU8::new(0),
-    chain_head: AtomicPtr::new(ptr::null_mut()),
+    chain_head: AtomicPtr::new(null_mut()),
 };

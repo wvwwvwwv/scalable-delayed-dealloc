@@ -1,5 +1,9 @@
 # Changelog
 
+4.7.3
+
+* Fix `MSRV` violation: affected versions = `[4.7.0, 4.7.2)`.
+
 4.7.2
 
 * API update: `AtomicRaw::store` no longer requires the caller to pass a reference to a `Guard`.
