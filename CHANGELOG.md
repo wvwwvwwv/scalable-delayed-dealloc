@@ -2,7 +2,7 @@
 
 4.7.3
 
-* Fix `MSRV` violation: affected versions = `[4.7.0, 4.7.2)`.
+* Fix `MSRV` violation, affected versions = `[4.7.0, 4.7.2]`: [`#8`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/8).
 
 4.7.2
 
