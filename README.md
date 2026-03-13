@@ -23,16 +23,16 @@ The delayed deallocation algorithm is based on a variant of epoch-based reclamat
 use sdd::{suspend, AtomicOwned, AtomicRaw, AtomicShared, Guard, Owned, Ptr, RawPtr, Shared, Tag};
 use std::sync::atomic::Ordering::Relaxed;
 
+// `AtomicOwned<T>` and `Owned<T>` are smart pointers that exclusively own an instance of type `T`.
+//
+// `atomic_owned` owns `19`.
+let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(19);
+
 // `AtomicShared<T>` and `Shared<T>` are smart pointers that retain shared ownership of an instance
 // of type `T`.
 //
 // `atomic_shared` holds a reference to `17`.
 let atomic_shared: AtomicShared<usize> = AtomicShared::new(17);
-
-// `AtomicOwned<T>` and `Owned<T>` are smart pointers that exclusively own an instance of type `T`.
-//
-// `atomic_owned` owns `19`.
-let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(19);
 
 // `AtomicRaw` is analogous to `AtomicPtr` in the standard library.
 //
@@ -43,16 +43,23 @@ let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
 let guard = Guard::new();
 
 // `ptr` cannot outlive `guard`.
-let mut ptr: Ptr<usize> = atomic_shared.load(Relaxed, &guard);
-assert_eq!(*ptr.as_ref().unwrap(), 17);
+let mut ptr: Ptr<usize> = atomic_owned.load(Relaxed, &guard);
+assert_eq!(*ptr.as_ref().unwrap(), 19);
 
-// `atomic_shared` can be tagged.
-atomic_shared.update_tag_if(Tag::First, |p| p.tag() == Tag::None, Relaxed, Relaxed);
+// `atomic_owned`, `atomic_shared`, and `atomic_raw` can be tagged.
+atomic_owned.update_tag_if(Tag::First, |p| p.tag() == Tag::None, Relaxed, Relaxed);
+atomic_shared.update_tag_if(Tag::Second, |p| p.tag() == Tag::None, Relaxed, Relaxed);
+atomic_raw.compare_exchange(
+    RawPtr::null(),
+    RawPtr::null().with_tag(Tag::Both),
+    Relaxed,
+    Relaxed,
+    &guard);
 
 // `ptr` is not tagged, so CAS fails.
-assert!(atomic_shared.compare_exchange(
+assert!(atomic_owned.compare_exchange(
     ptr,
-    (Some(Shared::new(18)), Tag::First),
+    (Some(Owned::new(18)), Tag::First),
     Relaxed,
     Relaxed,
     &guard).is_err());
@@ -60,13 +67,8 @@ assert!(atomic_shared.compare_exchange(
 // `ptr` can be tagged.
 ptr.set_tag(Tag::First);
 
-// The ownership of the contained instance is transferred to the return value of CAS.
-let prev: Shared<usize> = atomic_shared.compare_exchange(
-    ptr,
-    (Some(Shared::new(19)), Tag::Second),
-    Relaxed,
-    Relaxed,
-    &guard).unwrap().0.unwrap();
+// The ownership of the contained instance is transferred to the return value.
+let prev = atomic_shared.swap((Some(Shared::new(19)), Tag::None), Relaxed).0.unwrap();
 assert_eq!(*prev, 17);
 
 // `17` will be garbage-collected later.
@@ -85,10 +87,10 @@ atomic_raw.store(raw_ptr, Relaxed);
 drop(shared);
 drop(atomic_owned);
 
-// `17` is still valid as `guard` keeps the garbage collector from dropping it.
-assert_eq!(*ptr.as_ref().unwrap(), 17);
+// `19` is still valid as `guard` keeps the garbage collector from dropping it.
+assert_eq!(*ptr.as_ref().unwrap(), 19);
 
-// `17` can also be accessed through `atomic_raw`.
+// `7` can also be accessed through `atomic_raw`.
 let raw_ptr = atomic_raw.load(Relaxed, &guard);
 
 // Using an `RawPtr` requires an `unsafe` block.
