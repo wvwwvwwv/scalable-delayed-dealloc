@@ -11,8 +11,8 @@ use loom::sync::atomic::AtomicPtr;
 use super::ref_counted::RefCounted;
 use super::{Guard, Ptr, Shared, Tag};
 
-/// [`AtomicShared`] owns the underlying instance, and allows users to perform atomic operations
-/// on the pointer to it.
+/// [`AtomicShared`] and [`Shared`] are smart pointers that retain shared ownership of an instance
+/// of type `T`.
 #[derive(Debug)]
 pub struct AtomicShared<T> {
     ptr: AtomicPtr<RefCounted<T>>,

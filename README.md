@@ -31,12 +31,16 @@ let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(19);
 // `AtomicShared<T>` and `Shared<T>` are smart pointers that retain shared ownership of an instance
 // of type `T`.
 //
-// `atomic_shared` holds a reference to `17`.
+// `AtomicShared<T>` and `Shared<T>` keep track of  the count of references to the instance using an
+// atomic counter, therefore they are usually much slower than `AtomicOwned<T>`, `AtomicRaw<T>` in
+// general.
+// 
+// `atomic_shared` holds a reference to `17`. 
 let atomic_shared: AtomicShared<usize> = AtomicShared::new(17);
 
-// `AtomicRaw` is analogous to `AtomicPtr` in the standard library.
+// `AtomicRaw<T>` is analogous to `AtomicPtr<T>` in the standard library.
 //
-// `atomic_raw` can be used for raw pointer operations.
+// `atomic_raw` can be used for atomic raw pointer operations.
 let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
 
 // `guard` prevents the garbage collector from dropping reachable instances.
