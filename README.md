@@ -32,7 +32,7 @@ let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(19);
 // of type `T`.
 //
 // `AtomicShared<T>` and `Shared<T>` use an atomic counter to track references, which makes them
-// generally much slower than `AtomicOwned<T>`, `AtomicRaw<T>`.
+// generally much slower than `AtomicOwned<T>`, `AtomicRaw<T>`, and `Owned<T>`.
 // 
 // `atomic_shared` holds a reference to `17`. 
 let atomic_shared: AtomicShared<usize> = AtomicShared::new(17);
