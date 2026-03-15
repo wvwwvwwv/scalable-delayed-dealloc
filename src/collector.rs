@@ -16,7 +16,7 @@ use super::{Epoch, Tag};
 
 /// [`Collector`] is a garbage collector that reclaims thread-locally unreachable instances
 /// when they are globally unreachable.
-#[repr(align(64))]
+#[repr(align(128))]
 pub(super) struct Collector {
     /// Its state.
     state: AtomicU8,

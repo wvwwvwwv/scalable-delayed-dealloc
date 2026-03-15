@@ -1,5 +1,9 @@
 # Changelog
 
+4.7.5
+
+* Fix performance regression in 4.6.6.
+
 4.7.4
 
 * Minor doc updates.
