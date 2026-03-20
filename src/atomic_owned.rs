@@ -218,13 +218,18 @@ impl<T> AtomicOwned<T> {
         fetch_order: Ordering,
     ) -> bool {
         self.ptr
-            .fetch_update(set_order, fetch_order, |ptr| {
-                if condition(Ptr::from(ptr)) {
-                    Some(Tag::update_tag(ptr, tag).cast_mut())
-                } else {
-                    None
-                }
-            })
+            .fetch_update(
+                set_order,
+                fetch_order,
+                #[inline]
+                |ptr| {
+                    if condition(Ptr::from(ptr)) {
+                        Some(Tag::update_tag(ptr, tag).cast_mut())
+                    } else {
+                        None
+                    }
+                },
+            )
             .is_ok()
     }
 

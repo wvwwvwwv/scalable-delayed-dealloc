@@ -54,13 +54,18 @@ impl<T> RefCounted<T> {
     pub(super) fn try_add_ref(&self, order: Ordering) -> bool {
         self.link
             .ref_cnt()
-            .fetch_update(order, order, |r| {
-                if r.addr() & 1 == 1 {
-                    Some(r.map_addr(|addr| addr + 2))
-                } else {
-                    None
-                }
-            })
+            .fetch_update(
+                order,
+                order,
+                #[inline]
+                |r| {
+                    if r.addr() & 1 == 1 {
+                        Some(r.map_addr(|addr| addr + 2))
+                    } else {
+                        None
+                    }
+                },
+            )
             .is_ok()
     }
 

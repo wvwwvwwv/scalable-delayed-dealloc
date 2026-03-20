@@ -78,14 +78,19 @@ impl Bitmap {
         let mut free_slot = 0;
         if self
             .0
-            .fetch_update(AcqRel, Acquire, |bitmap| {
-                free_slot = bitmap.trailing_ones();
-                if free_slot == usize::BITS {
-                    None
-                } else {
-                    Some(bitmap | (1_usize << free_slot))
-                }
-            })
+            .fetch_update(
+                AcqRel,
+                Acquire,
+                #[inline]
+                |bitmap| {
+                    free_slot = bitmap.trailing_ones();
+                    if free_slot == usize::BITS {
+                        None
+                    } else {
+                        Some(bitmap | (1_usize << free_slot))
+                    }
+                },
+            )
             .is_ok()
         {
             return u8::try_from(free_slot).unwrap_or(u8::MAX);
@@ -103,15 +108,20 @@ impl Bitmap {
         let mut is_empty = false;
         let _result: bool = self
             .0
-            .fetch_update(AcqRel, Acquire, |mut bitmap| {
-                bitmap &= !(1usize << slot);
-                is_empty = bitmap == 0;
-                if is_empty {
-                    Some(usize::MAX)
-                } else {
-                    Some(bitmap)
-                }
-            })
+            .fetch_update(
+                AcqRel,
+                Acquire,
+                #[inline]
+                |mut bitmap| {
+                    bitmap &= !(1usize << slot);
+                    is_empty = bitmap == 0;
+                    if is_empty {
+                        Some(usize::MAX)
+                    } else {
+                        Some(bitmap)
+                    }
+                },
+            )
             .is_ok();
         is_empty
     }

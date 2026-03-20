@@ -234,10 +234,15 @@ impl<T> AtomicRaw<T> {
         _guard: &'g Guard,
     ) -> Result<RawPtr<'g, T>, RawPtr<'g, T>> {
         self.ptr
-            .fetch_update(set_order, fetch_order, |raw| {
-                let result = f(RawPtr::from(raw));
-                result.map(|ptr| ptr.underlying_ptr().cast_mut())
-            })
+            .fetch_update(
+                set_order,
+                fetch_order,
+                #[inline]
+                |raw| {
+                    let result = f(RawPtr::from(raw));
+                    result.map(|ptr| ptr.underlying_ptr().cast_mut())
+                },
+            )
             .map_err(|raw| RawPtr::from(raw))
             .map(|raw| RawPtr::from(raw))
     }

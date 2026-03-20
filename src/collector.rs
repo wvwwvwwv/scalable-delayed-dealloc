@@ -352,10 +352,7 @@ impl Collector {
 
     /// Acknowledges a new global epoch.
     fn epoch_updated(collector_ptr: NonNull<Collector>) {
-        let exit_guard = ExitGuard::new((), |()| {
-            Self::end_guard(collector_ptr);
-        });
-
+        let exit_guard = ExitGuard::new((), |()| Self::end_guard(collector_ptr));
         unsafe {
             debug_assert_eq!(
                 (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
@@ -447,15 +444,20 @@ impl Collector {
                     let result = if prev_collector_ptr.is_null() {
                         GLOBAL_ROOT
                             .chain_head
-                            .fetch_update(Release, Relaxed, |p| {
-                                let tag = Tag::into_tag(p);
-                                debug_assert!(tag == Tag::First || tag == Tag::Both);
-                                if ptr::eq(Tag::unset_tag(p), current_collector_ptr) {
-                                    Some(Tag::update_tag(next_collector_ptr, tag).cast_mut())
-                                } else {
-                                    None
-                                }
-                            })
+                            .fetch_update(
+                                Release,
+                                Relaxed,
+                                #[inline]
+                                |p| {
+                                    let tag = Tag::into_tag(p);
+                                    debug_assert!(tag == Tag::First || tag == Tag::Both);
+                                    if ptr::eq(Tag::unset_tag(p), current_collector_ptr) {
+                                        Some(Tag::update_tag(next_collector_ptr, tag).cast_mut())
+                                    } else {
+                                        None
+                                    }
+                                },
+                            )
                             .is_ok()
                     } else {
                         (*prev_collector_ptr)
@@ -511,15 +513,20 @@ impl Collector {
 
                 // Reaching here means that there is no `Ptr` that possibly sees any garbage instances
                 // in those `Collector` instances in the chain.
-                let result = GLOBAL_ROOT.chain_head.fetch_update(Release, Relaxed, |p| {
-                    if Tag::unset_tag(p) == collector_head {
-                        let tag = Tag::into_tag(p);
-                        debug_assert!(tag == Tag::First || tag == Tag::Both);
-                        Some(Tag::update_tag(null::<Collector>(), tag).cast_mut())
-                    } else {
-                        None
-                    }
-                });
+                let result = GLOBAL_ROOT.chain_head.fetch_update(
+                    Release,
+                    Relaxed,
+                    #[inline]
+                    |p| {
+                        if Tag::unset_tag(p) == collector_head {
+                            let tag = Tag::into_tag(p);
+                            debug_assert!(tag == Tag::First || tag == Tag::Both);
+                            Some(Tag::update_tag(null::<Collector>(), tag).cast_mut())
+                        } else {
+                            None
+                        }
+                    },
+                );
 
                 if result.is_ok() {
                     let mut current_collector_ptr = collector_head;
@@ -540,31 +547,41 @@ impl Collector {
     fn lock_chain() -> Result<*mut Collector, *mut Collector> {
         GLOBAL_ROOT
             .chain_head
-            .fetch_update(Acquire, Acquire, |p| {
-                let tag = Tag::into_tag(p);
-                if tag == Tag::First || tag == Tag::Both {
-                    None
-                } else {
-                    Some(Tag::update_tag(p, Tag::First).cast_mut())
-                }
-            })
+            .fetch_update(
+                Acquire,
+                Acquire,
+                #[inline]
+                |p| {
+                    let tag = Tag::into_tag(p);
+                    if tag == Tag::First || tag == Tag::Both {
+                        None
+                    } else {
+                        Some(Tag::update_tag(p, Tag::First).cast_mut())
+                    }
+                },
+            )
             .map(|p| Tag::unset_tag(p).cast_mut())
     }
 
     /// Unlocks the chain.
     fn unlock_chain() {
         loop {
-            let result = GLOBAL_ROOT.chain_head.fetch_update(Release, Relaxed, |p| {
-                let tag = Tag::into_tag(p);
-                debug_assert!(tag == Tag::First || tag == Tag::Both);
-                let new_tag = if tag == Tag::First {
-                    Tag::None
-                } else {
-                    // Retain the mark.
-                    Tag::Second
-                };
-                Some(Tag::update_tag(p, new_tag).cast_mut())
-            });
+            let result = GLOBAL_ROOT.chain_head.fetch_update(
+                Release,
+                Relaxed,
+                #[inline]
+                |p| {
+                    let tag = Tag::into_tag(p);
+                    debug_assert!(tag == Tag::First || tag == Tag::Both);
+                    let new_tag = if tag == Tag::First {
+                        Tag::None
+                    } else {
+                        // Retain the mark.
+                        Tag::Second
+                    };
+                    Some(Tag::update_tag(p, new_tag).cast_mut())
+                },
+            );
             if result.is_ok() {
                 break;
             }
@@ -617,14 +634,19 @@ impl Drop for CollectorAnchor {
 /// chain.
 fn mark_scan_enforced() {
     // `Tag::Second` indicates that there is a garbage `Collector`.
-    let _result = GLOBAL_ROOT.chain_head.fetch_update(Release, Relaxed, |p| {
-        let new_tag = match Tag::into_tag(p) {
-            Tag::None => Tag::Second,
-            Tag::First => Tag::Both,
-            Tag::Second | Tag::Both => return None,
-        };
-        Some(Tag::update_tag(p, new_tag).cast_mut())
-    });
+    let _result = GLOBAL_ROOT.chain_head.fetch_update(
+        Release,
+        Relaxed,
+        #[inline]
+        |p| {
+            let new_tag = match Tag::into_tag(p) {
+                Tag::None => Tag::Second,
+                Tag::First => Tag::Both,
+                Tag::Second | Tag::Both => return None,
+            };
+            Some(Tag::update_tag(p, new_tag).cast_mut())
+        },
+    );
 }
 
 thread_local! {
