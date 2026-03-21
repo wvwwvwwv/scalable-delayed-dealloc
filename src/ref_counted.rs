@@ -86,6 +86,7 @@ impl<T> RefCounted<T> {
     }
 
     /// Deallocates the address.
+    #[inline]
     pub(super) fn dealloc(ptr: *mut Self) {
         unsafe {
             drop(Box::from_raw(ptr));
