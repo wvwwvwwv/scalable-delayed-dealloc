@@ -1,4 +1,4 @@
-use std::mem::forget;
+use std::mem::{forget, needs_drop};
 use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
@@ -56,14 +56,68 @@ impl<T: 'static> Shared<T> {
 }
 
 impl<T> Shared<T> {
+    /// Asserts that the type does not implement [`Drop`].
+    const ASSERT_NO_DROP: () = assert!(!needs_drop::<T>());
+
+    /// Creates a new [`Shared`].
+    ///
+    /// The type does not need a `'static` lifetime because it does not implement [`Drop`], and its
+    /// instances will not be accessed after their lifetime ends.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Shared;
+    ///
+    /// let shared: Shared<usize> = Shared::new_checked(31);
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use sdd::Shared;
+    ///
+    /// let shared: Shared<String> = Shared::new_with(String::from("hello"));
+    /// ```
+    #[inline]
+    pub fn new_checked(t: T) -> Self {
+        let _: () = Self::ASSERT_NO_DROP;
+        Self::new_with_checked(|| t)
+    }
+
+    /// Creates a new [`Shared`] with the provided function.
+    ///
+    /// This function is identical to [`Shared::new_checked`] except that the value is constructed
+    /// after memory allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Shared;
+    ///
+    /// let str = String::from("hello");
+    /// let shared: Shared<&str> = Shared::new_with_checked(|| str.as_str());
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use sdd::Shared;
+    ///
+    /// let shared: Shared<String> = Shared::new_with_checked(|| String::from("hello"));
+    /// ```
+    #[inline]
+    pub fn new_with_checked<F: FnOnce() -> T>(f: F) -> Shared<T> {
+        let _: () = Self::ASSERT_NO_DROP;
+        Shared {
+            ptr: RefCounted::new_shared(f),
+        }
+    }
+
     /// Creates a new [`Shared`] without checking the lifetime of `T`.
     ///
     /// # Safety
     ///
     /// `T::drop` can be run after the last strong reference is dropped, therefore it is safe only
-    /// if `T::drop` does not access short-lived data or [`std::mem::needs_drop`] is `false` for
-    /// `T`. Otherwise, the instance must be manually dropped by invoking [`Self::drop_in_place`]
-    /// within the lifetime of `T`.
+    /// if `T::drop` does not access short-lived data or [`needs_drop`] is `false` for `T`.
+    /// Otherwise, the instance must be manually dropped by invoking [`Self::drop_in_place`] within
+    /// the lifetime of `T`.
     ///
     /// # Examples
     ///

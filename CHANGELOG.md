@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.0
+
+* Add `{Owned, Shared}::{new_checked, new_with_checked}`.
+
 4.7.6
 
 * Minor inline optimization.

@@ -1,4 +1,4 @@
-use std::mem::forget;
+use std::mem::{forget, needs_drop};
 use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
@@ -56,12 +56,66 @@ impl<T: 'static> Owned<T> {
 }
 
 impl<T> Owned<T> {
+    /// Asserts that the type does not implement [`Drop`].
+    const ASSERT_NO_DROP: () = assert!(!needs_drop::<T>());
+
+    /// Creates a new [`Owned`].
+    ///
+    /// The type does not need a `'static` lifetime because it does not implement [`Drop`], and its
+    /// instances will not be accessed after their lifetime ends.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Owned;
+    ///
+    /// let owned: Owned<usize> = Owned::new_checked(31);
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use sdd::Owned;
+    ///
+    /// let owned: Owned<String> = Owned::new_checked(String::from("hello"));
+    /// ```
+    #[inline]
+    pub fn new_checked(t: T) -> Self {
+        let _: () = Self::ASSERT_NO_DROP;
+        Self::new_with_checked(|| t)
+    }
+
+    /// Creates a new [`Owned`] with the provided function.
+    ///
+    /// This function is identical to [`Owned::new_checked`] except that the value is constructed
+    /// after memory allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Owned;
+    ///
+    /// let str = String::from("hello");
+    /// let owned: Owned<&str> = Owned::new_with_checked(|| str.as_str());
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use sdd::Owned;
+    ///
+    /// let owned: Owned<String> = Owned::new_with_checked(|| String::from("hello"));
+    /// ```
+    #[inline]
+    pub fn new_with_checked<F: FnOnce() -> T>(f: F) -> Owned<T> {
+        let _: () = Self::ASSERT_NO_DROP;
+        Owned {
+            ptr: RefCounted::new_unique(f),
+        }
+    }
+
     /// Creates a new [`Owned`] without checking the lifetime of `T`.
     ///
     /// # Safety
     ///
     /// `T::drop` can be run after the [`Owned`] is dropped, therefore it is safe only if `T::drop`
-    /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
+    /// does not access short-lived data or [`needs_drop`] is `false` for `T`.
     ///
     /// # Examples
     ///
