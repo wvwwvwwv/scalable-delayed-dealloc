@@ -1,3 +1,4 @@
+use std::alloc::{Layout, dealloc};
 use std::mem::{ManuallyDrop, offset_of};
 use std::ptr;
 use std::sync::atomic::AtomicPtr;
@@ -7,8 +8,8 @@ use std::sync::atomic::Ordering;
 pub(super) struct Link {
     /// Next [`Link`] pointer or reference counter.
     next_or_ref: AtomicPtr<()>,
-    /// Function to drop the owner.
-    drop_fn: fn(*mut Link),
+    /// Function to drop and deallocate the owner.
+    dealloc_fn: fn(*mut Link),
 }
 
 /// [`DeferredClosure`] invokes the supplied closure at its drop method.
@@ -22,19 +23,19 @@ pub(super) struct DeferredClosure<F: 'static + FnOnce()> {
 impl Link {
     /// Creates a new shared [`Link`].
     #[inline]
-    pub(super) const fn new_shared(drop_fn: fn(*mut Link)) -> Self {
+    pub(super) const fn new_shared(dealloc_fn: fn(*mut Link)) -> Self {
         Link {
             next_or_ref: AtomicPtr::new(ptr::without_provenance_mut(1)),
-            drop_fn,
+            dealloc_fn,
         }
     }
 
     /// Creates a new unique [`Link`].
     #[inline]
-    pub(super) const fn new_unique(drop_fn: fn(*mut Link)) -> Self {
+    pub(super) const fn new_unique(dealloc_fn: fn(*mut Link)) -> Self {
         Link {
             next_or_ref: AtomicPtr::new(ptr::without_provenance_mut(0)),
-            drop_fn,
+            dealloc_fn,
         }
     }
 
@@ -46,8 +47,8 @@ impl Link {
 
     /// Returns the drop function.
     #[inline]
-    pub(super) const fn drop_fn(&self) -> fn(*mut Link) {
-        self.drop_fn
+    pub(super) const fn dealloc_fn(&self) -> fn(*mut Link) {
+        self.dealloc_fn
     }
 
     /// Returns the next pointer.
@@ -74,18 +75,21 @@ impl<F: 'static + FnOnce()> DeferredClosure<F> {
     /// Allocates a new [`DeferredClosure`].
     #[inline]
     pub fn alloc(f: F) -> *mut Link {
-        let boxed = Box::new(DeferredClosure {
-            f: ManuallyDrop::new(f),
-            link: Link::new_unique(|ptr: *mut Link| unsafe {
-                let this_ptr = ptr
-                    .map_addr(|addr| addr - offset_of!(Self, link))
-                    .cast::<Self>();
-                drop(Box::from_raw(this_ptr));
-            }),
-        });
-        Box::into_raw(boxed)
-            .map_addr(|addr| addr + offset_of!(Self, link))
-            .cast::<Link>()
+        unsafe {
+            let ptr = std::alloc::alloc(Layout::new::<Self>()).cast::<Self>();
+            ptr.write(DeferredClosure {
+                f: ManuallyDrop::new(f),
+                link: Link::new_unique(|ptr: *mut Link| {
+                    let this_ptr = ptr
+                        .map_addr(|addr| addr - offset_of!(Self, link))
+                        .cast::<Self>();
+                    this_ptr.drop_in_place();
+                    dealloc(this_ptr.cast::<u8>(), Layout::new::<Self>());
+                }),
+            });
+            ptr.map_addr(|addr| addr + offset_of!(Self, link))
+                .cast::<Link>()
+        }
     }
 }
 

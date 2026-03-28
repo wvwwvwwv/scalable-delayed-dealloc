@@ -1,6 +1,6 @@
 # Changelog
 
-4.8.0
+4.7.7
 
 * Add `{Owned, Shared}::{new_checked, new_with_checked}`.
 

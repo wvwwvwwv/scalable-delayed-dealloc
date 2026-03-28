@@ -1,16 +1,16 @@
 //! Memory allocator for [`Collector`].
 
-use std::mem::forget;
+use std::alloc::{Layout, alloc, dealloc};
 use std::ptr::null_mut;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
 use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
 use super::collector::Collector;
 
-/// Allocates a new [`Collector`].
+/// Acquires or allocates a [`Collector`].
 ///
 /// If the global arena is full, this function will allocate a new [`Collector`] on the heap.
-pub(super) fn alloc() -> *mut Collector {
+pub(super) fn acquire() -> *mut Collector {
     // Try to acquire a slot in the global arena.
     for (arena_slot, bitmap) in GLOBAL_COLLECTOR_ARENA.0.iter().enumerate() {
         let acquired_slot = bitmap.acquire_slot();
@@ -20,14 +20,16 @@ pub(super) fn alloc() -> *mut Collector {
             unsafe {
                 if ptr.is_null() {
                     // Try to allocate a new `CollectorArena`.
-                    let new_ptr = Box::into_raw(Box::new(CollectorArena(
+                    #[allow(clippy::cast_ptr_alignment)]
+                    let new_ptr = alloc(Layout::new::<CollectorArena>()).cast::<CollectorArena>();
+                    new_ptr.write(CollectorArena(
                         [const { Collector::new() }; usize::BITS as usize],
-                    )));
+                    ));
                     match collector_arena.compare_exchange(null_mut(), new_ptr, AcqRel, Acquire) {
                         Ok(_) => ptr = new_ptr,
                         Err(actual_ptr) => {
                             ptr = actual_ptr;
-                            drop(Box::from_raw(new_ptr));
+                            dealloc(new_ptr.cast::<u8>(), Layout::new::<CollectorArena>());
                         }
                     }
                 }
@@ -38,26 +40,35 @@ pub(super) fn alloc() -> *mut Collector {
         }
     }
 
-    // Fallback to heap
-    let mut boxed = Box::new(Collector::new());
-    boxed.init(u8::MAX);
-    Box::into_raw(boxed)
+    // Fallback to heap.
+    unsafe {
+        #[allow(clippy::cast_ptr_alignment)]
+        let ptr = alloc(Layout::new::<Collector>()).cast::<Collector>();
+        ptr.write(Collector::new());
+        (*ptr).init(u8::MAX);
+        ptr
+    }
 }
 
-/// Deallocates a [`Collector`].
-pub(super) fn dealloc(ptr: *mut Collector) {
-    let mut boxed = unsafe { Box::from_raw(ptr) };
-    let slot = boxed.slot();
-    if slot != u8::MAX {
-        Collector::clear::<false>(boxed.as_mut());
-        forget(boxed);
+/// Releases a [`Collector`].
+pub(super) fn release(ptr: *mut Collector) {
+    let slot = unsafe { (*ptr).slot() };
+    if slot == u8::MAX {
+        unsafe {
+            ptr.drop_in_place();
+            dealloc(ptr.cast::<u8>(), Layout::new::<Collector>());
+        }
+    } else {
+        Collector::clear::<false>(ptr);
         let arena_slot = &GLOBAL_COLLECTOR_ARENA.0[slot as usize];
         let collector_arena = GLOBAL_COLLECTOR_ARENA.1[slot as usize].load(Acquire);
         let collector_slot = (ptr.addr() - collector_arena.addr()) / size_of::<Collector>();
         if arena_slot.release_slot(collector_slot) {
             let ptr = GLOBAL_COLLECTOR_ARENA.1[slot as usize].swap(null_mut(), AcqRel);
             arena_slot.reset();
-            drop(unsafe { Box::from_raw(ptr) });
+            unsafe {
+                dealloc(ptr.cast::<u8>(), Layout::new::<CollectorArena>());
+            }
         }
     }
 }

@@ -1,3 +1,4 @@
+use std::alloc::{Layout, alloc, dealloc};
 use std::mem::offset_of;
 use std::ops::Deref;
 use std::ptr::NonNull;
@@ -20,15 +21,16 @@ impl<T> RefCounted<T> {
     /// Creates a new [`RefCounted`] that allows ownership sharing.
     #[inline]
     pub(super) fn new_shared<F: FnOnce() -> T>(f: F) -> NonNull<RefCounted<T>> {
-        // LLVM does not ensure in-place initialization: https://godbolt.org/z/GGar3oThh.
-        let mut boxed = Box::new_uninit();
-        boxed.write(Self {
-            instance: f(),
-            link: Link::new_shared(|ptr: *mut Link| {
-                Self::dealloc(Link::cast::<Self>(ptr, offset_of!(Self, link)));
-            }),
-        });
-        unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
+        unsafe {
+            let ptr = alloc(Layout::new::<Self>()).cast::<Self>();
+            ptr.write(Self {
+                instance: f(),
+                link: Link::new_shared(|ptr: *mut Link| {
+                    Self::dealloc(Link::cast::<Self>(ptr, offset_of!(Self, link)));
+                }),
+            });
+            NonNull::new_unchecked(ptr)
+        }
     }
 
     /// Creates a new [`RefCounted`] that disallows reference counting.
@@ -36,14 +38,16 @@ impl<T> RefCounted<T> {
     /// The reference counter field is never used until the instance is retired.
     #[inline]
     pub(super) fn new_unique<F: FnOnce() -> T>(f: F) -> NonNull<RefCounted<T>> {
-        let mut boxed = Box::new_uninit();
-        boxed.write(Self {
-            instance: f(),
-            link: Link::new_unique(|ptr: *mut Link| {
-                Self::dealloc(Link::cast::<Self>(ptr, offset_of!(Self, link)));
-            }),
-        });
-        unsafe { NonNull::new_unchecked(Box::into_raw(boxed.assume_init())) }
+        unsafe {
+            let ptr = alloc(Layout::new::<Self>()).cast::<Self>();
+            ptr.write(Self {
+                instance: f(),
+                link: Link::new_unique(|ptr: *mut Link| {
+                    Self::dealloc(Link::cast::<Self>(ptr, offset_of!(Self, link)));
+                }),
+            });
+            NonNull::new_unchecked(ptr)
+        }
     }
 
     /// Tries to add a strong reference to the underlying instance.
@@ -85,11 +89,14 @@ impl<T> RefCounted<T> {
         &mut self.instance
     }
 
-    /// Deallocates the address.
+    /// Drops and deallocates itself.
     #[inline]
     pub(super) fn dealloc(ptr: *mut Self) {
         unsafe {
-            drop(Box::from_raw(ptr));
+            ptr.map_addr(|addr| addr + offset_of!(Self, instance))
+                .cast::<T>()
+                .drop_in_place();
+            dealloc(ptr.cast::<u8>(), Layout::new::<Self>());
         }
     }
 

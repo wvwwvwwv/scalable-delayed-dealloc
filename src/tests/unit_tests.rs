@@ -13,6 +13,7 @@ use crate::{
     Tag, bag, suspend,
 };
 
+static_assertions::assert_eq_size!(Collector, [u64; 16]);
 static_assertions::assert_eq_align!(Link, usize);
 static_assertions::assert_eq_size!(Guard, usize);
 static_assertions::assert_eq_size!(Option<Guard>, usize);

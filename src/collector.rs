@@ -71,7 +71,7 @@ impl Collector {
             garbage_queue: null_mut(),
             next_garbage_queue: null_mut(),
             link: Link::new_unique(|ptr: *mut Link| {
-                arena::dealloc(Link::cast::<Self>(ptr, offset_of!(Self, link)));
+                arena::release(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
         }
     }
@@ -311,7 +311,7 @@ impl Collector {
                 for mut link in garbage_queues {
                     while !link.is_null() {
                         let next_link = (*link).next_ptr(Relaxed);
-                        let dealloc_fn = (*link).drop_fn();
+                        let dealloc_fn = (*link).dealloc_fn();
                         dealloc_fn(link);
                         link = next_link;
                     }
@@ -326,7 +326,7 @@ impl Collector {
 
     /// Allocates a new [`Collector`].
     fn alloc() -> NonNull<Collector> {
-        let ptr = arena::alloc();
+        let ptr = arena::acquire();
         let mut current = GLOBAL_ROOT.chain_head.load(Relaxed);
         loop {
             unsafe {
@@ -393,7 +393,7 @@ impl Collector {
                 // The `dealloc_fn` below may access `self.current_garbage_queue`.
                 std::sync::atomic::compiler_fence(Acquire);
                 *guard = (*link).next_ptr(Relaxed);
-                let dealloc_fn = (*link).drop_fn();
+                let dealloc_fn = (*link).dealloc_fn();
                 dealloc_fn(link);
                 link = *guard;
             }
@@ -533,7 +533,7 @@ impl Collector {
                     while !current_collector_ptr.is_null() {
                         let next_collector_ptr =
                             Link::cast::<Self>((*current_collector_ptr).link.next_ptr(Acquire), 0);
-                        arena::dealloc(current_collector_ptr);
+                        arena::release(current_collector_ptr);
                         current_collector_ptr = next_collector_ptr;
                     }
                     return true;
