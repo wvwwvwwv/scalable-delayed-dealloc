@@ -62,10 +62,10 @@ impl Collector {
     #[inline]
     pub(super) const fn new() -> Collector {
         Collector {
-            state: AtomicU8::new(0),
+            state: AtomicU8::new(Self::INACTIVE),
             announcement: Epoch::from_u8(0),
-            next_epoch_update: 0,
-            arena_slot: 0,
+            next_epoch_update: Self::CADENCE,
+            arena_slot: u8::MAX,
             num_readers: 0,
             prev_garbage_queue: null_mut(),
             garbage_queue: null_mut(),
@@ -617,7 +617,6 @@ impl Drop for CollectorAnchor {
                 }
 
                 let mut temp_collector = Collector::new();
-                temp_collector.state.store(Collector::INACTIVE, Relaxed);
                 *local_collector_ptr = addr_of_mut!(temp_collector);
                 if !Collector::clear_chain() {
                     mark_scan_enforced();

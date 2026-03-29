@@ -45,7 +45,6 @@ pub(super) fn acquire() -> *mut Collector {
         #[allow(clippy::cast_ptr_alignment)]
         let ptr = alloc(Layout::new::<Collector>()).cast::<Collector>();
         ptr.write(Collector::new());
-        (*ptr).init(u8::MAX);
         ptr
     }
 }

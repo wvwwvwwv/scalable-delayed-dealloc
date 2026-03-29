@@ -126,7 +126,7 @@ The average time taken to enter and exit a protected region: less than a nanosec
 
 ## Applications
 
-[`sdd`](https://crates.io/crates/sdd) provides widely used lock-free concurrent data structures, including [`LinkedList`](#linkedlist), [`Bag`](#bag), [`Queue`](#queue), and [`Stack`](#stack).
+[`sdd`](https://crates.io/crates/sdd) provides widely used lock-free concurrent data structures, including [`LinkedList`](#linkedlist), [`Bag`](#bag), [`Queue`](#queue), and [`Stack`](#stack). Note that these are implemented using [`AtomicShared`] rather than [`AtomicRaw`], prioritizing functionality over performance. For performance-critical applications, consider implementing data structures with [`AtomicRaw`] instead.
 
 ### `LinkedList`
 
