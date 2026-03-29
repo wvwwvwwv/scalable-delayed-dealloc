@@ -34,8 +34,16 @@ pub(super) struct Collector {
     garbage_queue: *mut Link,
     /// Next garbage queue.
     next_garbage_queue: *mut Link,
+    /// Local garbage queue.
+    #[allow(dead_code)]
+    local_garbage_queue: *const LocalCollector,
     /// Either links to the next [`Collector`] if not obsolete, or links to the next garbage.
     link: Link,
+}
+
+#[allow(dead_code)]
+pub(super) struct LocalCollector {
+    garbage_queues: [AtomicPtr<Link>; Epoch::NUM_EPOCHS as usize],
 }
 
 /// Data stored in a [`CollectorRoot`] is shared among [`Collector`] instances.
@@ -70,6 +78,7 @@ impl Collector {
             prev_garbage_queue: null_mut(),
             garbage_queue: null_mut(),
             next_garbage_queue: null_mut(),
+            local_garbage_queue: null(),
             link: Link::new_unique(|ptr: *mut Link| {
                 arena::release(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),

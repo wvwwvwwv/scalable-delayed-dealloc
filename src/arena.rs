@@ -152,7 +152,7 @@ static ARENA_LEN: usize = 32;
 /// The arena can manage up to `32 * 32` [`Collector`] instances on a 32-bit system, and `64 * 32`
 /// on a 64-bit system. The arena itself is `8 * 32` bytes on a 32-bit system and `16 * 32` bytes on
 /// a 64-bit system.
-static GLOBAL_COLLECTOR_ARENA: ([Bitmap; 32], [AtomicPtr<CollectorArena>; ARENA_LEN]) = (
+static GLOBAL_COLLECTOR_ARENA: ([Bitmap; ARENA_LEN], [AtomicPtr<CollectorArena>; ARENA_LEN]) = (
     [const { Bitmap(AtomicUsize::new(0)) }; ARENA_LEN],
     [const { AtomicPtr::new(null_mut()) }; ARENA_LEN],
 );
