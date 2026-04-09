@@ -9,8 +9,8 @@ use std::thread;
 use crate::collector::Collector;
 use crate::link::Link;
 use crate::{
-    AtomicOwned, AtomicRaw, AtomicShared, Bag, Guard, Owned, Ptr, Queue, RawPtr, Shared, Stack,
-    Tag, bag, suspend,
+    AtomicOwned, AtomicRaw, AtomicShared, Bag, Guard, Owned, PrivateCollector, Ptr, Queue, RawPtr,
+    Shared, Stack, Tag, bag, suspend,
 };
 
 static_assertions::assert_eq_size!(Collector, [u64; 16]);
@@ -522,6 +522,64 @@ fn reclaim_collector_nested() {
         }
         DEALLOCATED.store(0, Relaxed);
     }
+}
+
+#[test]
+fn private_collector() {
+    static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+
+    let shared = Shared::new(R::new(&INST_CNT, 0, 0));
+    let owned = Owned::new(R::new(&INST_CNT, 0, 0));
+
+    let private_collector = Arc::new(PrivateCollector::default());
+    let private_collector_clone = private_collector.clone();
+
+    let thread = std::thread::spawn(move || {
+        let guard = Guard::new();
+        unsafe {
+            private_collector_clone.collect_owned(owned, &guard);
+        }
+    });
+    let guard = Guard::new();
+    unsafe {
+        assert!(private_collector.collect_shared(shared, &guard));
+    }
+    assert!(thread.join().is_ok());
+    Guard::new().accelerate();
+    assert_eq!(INST_CNT.load(Relaxed), 2);
+    drop(private_collector);
+    assert_eq!(INST_CNT.load(Relaxed), 0);
+}
+
+#[test]
+fn private_collector_parallel() {
+    static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+
+    let private_collector_1 = Arc::new(PrivateCollector::default());
+    let private_collector_2 = Arc::new(PrivateCollector::default());
+
+    let mut threads = Vec::new();
+    let concurrency = if cfg!(miri) { 3 } else { 16 };
+    for _ in 0..concurrency {
+        let private_collector_1_clone = private_collector_1.clone();
+        let private_collector_2_clone = private_collector_2.clone();
+        threads.push(thread::spawn(move || {
+            for _ in 0..concurrency {
+                let shared = Shared::new(R::new(&INST_CNT, 0, 0));
+                assert!(unsafe { private_collector_1_clone.collect_shared(shared, &Guard::new()) });
+                let owned = Owned::new(R::new(&INST_CNT, 0, 0));
+                unsafe { private_collector_2_clone.collect_owned(owned, &Guard::new()) };
+                Guard::new().accelerate();
+            }
+        }));
+    }
+    for t in threads {
+        assert!(t.join().is_ok());
+    }
+
+    drop(private_collector_1);
+    drop(private_collector_2);
+    assert_eq!(INST_CNT.load(Relaxed), 0);
 }
 
 #[test]

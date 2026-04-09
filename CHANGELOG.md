@@ -1,7 +1,8 @@
 # Changelog
 
-4.7.7
+4.8.0
 
+* `PrivateCollector` enables forced bulk-reclamation of memory chunks: [`#6`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/6).
 * Add `{Owned, Shared}::{new_checked, new_with_checked}`.
 
 4.7.6

@@ -9,7 +9,7 @@ The delayed deallocation algorithm is based on a variant of epoch-based reclamat
 
 ## Features
 
-* Lock-free epoch-based reclamation.
+* Lock-free epoch-based reclamation. [^1]
 * Provides both managed and unmanaged pointer types.
 * [`Loom`](https://crates.io/crates/loom) support: `features = ["loom"]`.
 
@@ -216,3 +216,5 @@ assert!(stack.pop().is_none());
 ```
 
 ## [Changelog](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/src/branch/main/CHANGELOG.md)
+
+[^1]: `PrivateCollector` is not lock-free, though the lock is not contended.

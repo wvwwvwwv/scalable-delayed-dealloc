@@ -1,20 +1,26 @@
 use std::cell::UnsafeCell;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::offset_of;
+use std::panic::catch_unwind;
 use std::ptr::{self, NonNull, addr_of_mut, null, null_mut, replace};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::fence;
-use std::sync::atomic::{AtomicPtr, AtomicU8};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::fence;
+use saa::Lock;
 
 use super::arena;
 use super::exit_guard::ExitGuard;
 use super::link::Link;
+use super::private_collector::SharedGarbageBag;
 use super::{Epoch, Tag};
 
-/// [`Collector`] is a garbage collector that reclaims thread-locally unreachable instances
+/// [`Collector`] is a garbage collector that reclaims retired memory chunks in the thread.
 /// when they are globally unreachable.
 #[repr(align(128))]
 pub(super) struct Collector {
@@ -28,29 +34,59 @@ pub(super) struct Collector {
     arena_slot: u8,
     /// Number of active readers.
     num_readers: u32,
-    /// Previous garbage queue.
-    prev_garbage_queue: *mut Link,
-    /// Garbage queue.
-    garbage_queue: *mut Link,
-    /// Next garbage queue.
-    next_garbage_queue: *mut Link,
-    /// Local garbage queue.
-    #[allow(dead_code)]
-    local_garbage_queue: *const LocalCollector,
+    /// Garbage bag,
+    bag: GarbageBag,
+    /// Garbage collectors.
+    #[allow(dead_code)] // TODO!
+    garbage_collectors: *mut Collector,
+    /// Number of retired memory chunks in private garbage bags.
+    private_bag_len: AtomicUsize,
+    /// Private garbage bags.
+    private_bags: HashMap<*const SharedGarbageBag, GarbageBag, BuildHasherDefault<PointerHasher>>,
+    /// Private garbage bag lock.
+    private_bag_lock: Lock,
     /// Either links to the next [`Collector`] if not obsolete, or links to the next garbage.
     link: Link,
 }
 
-#[allow(dead_code)]
-pub(super) struct LocalCollector {
-    garbage_queues: [AtomicPtr<Link>; Epoch::NUM_EPOCHS as usize],
-}
-
-/// Data stored in a [`CollectorRoot`] is shared among [`Collector`] instances.
+/// The global epoch value and the head of the linked list of [`Collector`] instances.[]
 #[derive(Default)]
 pub(super) struct CollectorRoot {
+    /// Global epoch.
     epoch: AtomicU8,
-    chain_head: AtomicPtr<Collector>,
+    /// Linked list head.
+    head: AtomicPtr<Collector>,
+}
+
+/// [`Hasher`] for [`SharedGarbageBag`] pointers.
+#[derive(Default)]
+struct PointerHasher(u64);
+
+impl Hasher for PointerHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write_usize(&mut self, addr: usize) {
+        self.0 = (addr / align_of::<SharedGarbageBag>()) as u64;
+    }
+
+    #[inline]
+    fn write(&mut self, _bytes: &[u8]) {
+        unimplemented!();
+    }
+}
+
+/// Garbage bag, temporarily storing memory chunks that are potentially accessible.
+struct GarbageBag {
+    /// Previous garbage queue.
+    prev: *mut Link,
+    /// Current garbage queue.
+    current: *mut Link,
+    /// Next garbage queue.
+    next: *mut Link,
 }
 
 /// [`CollectorAnchor`] helps allocate and cleanup the thread-local [`Collector`].
@@ -75,10 +111,11 @@ impl Collector {
             next_epoch_update: Self::CADENCE,
             arena_slot: u8::MAX,
             num_readers: 0,
-            prev_garbage_queue: null_mut(),
-            garbage_queue: null_mut(),
-            next_garbage_queue: null_mut(),
-            local_garbage_queue: null(),
+            bag: GarbageBag::new(),
+            garbage_collectors: null_mut(),
+            private_bag_len: AtomicUsize::new(0),
+            private_bags: HashMap::with_hasher(BuildHasherDefault::new()),
+            private_bag_lock: Lock::new(),
             link: Link::new_unique(|ptr: *mut Link| {
                 arena::release(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
@@ -88,9 +125,7 @@ impl Collector {
     /// Recycles the [`Collector`] for reuse.
     #[inline]
     pub(super) fn init(&mut self, arena_slot: u8) {
-        debug_assert!(self.prev_garbage_queue.is_null());
-        debug_assert!(self.garbage_queue.is_null());
-        debug_assert!(self.next_garbage_queue.is_null());
+        debug_assert!(self.bag.is_empty());
 
         self.state.store(Self::INACTIVE, Relaxed);
         self.next_epoch_update = Self::CADENCE;
@@ -103,11 +138,11 @@ impl Collector {
         self.arena_slot
     }
 
-    #[inline]
     /// Accelerates garbage collection.
-    pub(super) const fn accelerate(collector_ptr: NonNull<Collector>) {
+    #[inline]
+    pub(super) const fn accelerate(this_ptr: NonNull<Collector>) {
         unsafe {
-            (*collector_ptr.as_ptr()).next_epoch_update = 0;
+            (*this_ptr.as_ptr()).next_epoch_update = 0;
         }
     }
 
@@ -115,12 +150,12 @@ impl Collector {
     #[inline]
     pub(super) fn current() -> NonNull<Collector> {
         LOCAL_COLLECTOR.with(|local_collector| {
-            let local_collector_ptr = local_collector.get();
+            let local_ptr = local_collector.get();
             unsafe {
-                NonNull::new(*local_collector_ptr).unwrap_or_else(|| {
-                    let collector_ptr = COLLECTOR_ANCHOR.with(CollectorAnchor::alloc);
-                    (*local_collector_ptr) = collector_ptr.as_ptr();
-                    collector_ptr
+                NonNull::new(*local_ptr).unwrap_or_else(|| {
+                    let this_ptr = COLLECTOR_ANCHOR.with(CollectorAnchor::alloc);
+                    (*local_ptr) = this_ptr.as_ptr();
+                    this_ptr
                 })
             }
         })
@@ -132,14 +167,14 @@ impl Collector {
     ///
     /// The method may panic if the number of readers has reached `u32::MAX`.
     #[inline]
-    pub(super) fn new_guard(collector_ptr: NonNull<Collector>) {
+    pub(super) fn new_guard(this_ptr: NonNull<Collector>) {
         unsafe {
-            if (*collector_ptr.as_ptr()).num_readers == 0 {
+            if (*this_ptr.as_ptr()).num_readers == 0 {
                 debug_assert_eq!(
-                    (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
+                    (*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
                     Self::INACTIVE
                 );
-                (*collector_ptr.as_ptr()).num_readers = 1;
+                (*this_ptr.as_ptr()).num_readers = 1;
 
                 // The epoch value can be any number between the last time a guard was created in
                 // the thread and the most recent value of `GLOBAL_TOOR.epoch`.
@@ -161,9 +196,7 @@ impl Collector {
                     || cfg!(miri)
                     || cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
                 {
-                    (*collector_ptr.as_ptr())
-                        .state
-                        .store(new_epoch.into(), Relaxed);
+                    (*this_ptr.as_ptr()).state.store(new_epoch.into(), Relaxed);
                     fence(SeqCst);
                 } else {
                     // This special optimization is excerpted from
@@ -171,64 +204,56 @@ impl Collector {
                     //
                     // The rationale behind the code is, it compiles to `lock xchg` that practically
                     // acts as a full memory barrier which is generally faster than `mfence`.
-                    (*collector_ptr.as_ptr())
-                        .state
-                        .swap(new_epoch.into(), SeqCst);
+                    (*this_ptr.as_ptr()).state.swap(new_epoch.into(), SeqCst);
                 }
 
-                if (*collector_ptr.as_ptr()).announcement != new_epoch {
-                    (*collector_ptr.as_ptr()).announcement = new_epoch;
-                    if (*collector_ptr.as_ptr()).next_epoch_update != Self::CADENCE {
-                        Collector::epoch_updated(collector_ptr);
+                if (*this_ptr.as_ptr()).announcement != new_epoch {
+                    (*this_ptr.as_ptr()).announcement = new_epoch;
+                    if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE {
+                        Collector::epoch_updated(this_ptr);
                     }
                 }
             } else {
-                debug_assert_eq!(
-                    (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
-                    0
-                );
+                debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
                 assert_ne!(
-                    (*collector_ptr.as_ptr()).num_readers,
+                    (*this_ptr.as_ptr()).num_readers,
                     u32::MAX,
                     "Too many EBR guards"
                 );
-                (*collector_ptr.as_ptr()).num_readers += 1;
+                (*this_ptr.as_ptr()).num_readers += 1;
             }
         }
     }
 
     /// Acknowledges an existing [`Guard`](super::Guard) being dropped.
     #[inline]
-    pub(super) fn end_guard(collector_ptr: NonNull<Collector>) {
+    pub(super) fn end_guard(this_ptr: NonNull<Collector>) {
         unsafe {
+            debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
             debug_assert_eq!(
-                (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
-                0
-            );
-            debug_assert_eq!(
-                (*collector_ptr.as_ptr()).state.load(Relaxed),
-                u8::from((*collector_ptr.as_ptr()).announcement)
+                (*this_ptr.as_ptr()).state.load(Relaxed),
+                u8::from((*this_ptr.as_ptr()).announcement)
             );
 
-            if (*collector_ptr.as_ptr()).num_readers == 1 {
-                (*collector_ptr.as_ptr()).num_readers = 0;
-                if (*collector_ptr.as_ptr()).next_epoch_update == 0 {
-                    Collector::scan(collector_ptr);
-                    (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
-                } else if (*collector_ptr.as_ptr()).next_epoch_update != Self::CADENCE
-                    || Tag::into_tag(GLOBAL_ROOT.chain_head.load(Relaxed)) == Tag::Second
+            if (*this_ptr.as_ptr()).num_readers == 1 {
+                (*this_ptr.as_ptr()).num_readers = 0;
+                if (*this_ptr.as_ptr()).next_epoch_update == 0 {
+                    Collector::scan(this_ptr);
+                    (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
+                } else if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE
+                    || Tag::into_tag(GLOBAL_ROOT.head.load(Relaxed)) == Tag::Second
                 {
-                    (*collector_ptr.as_ptr()).next_epoch_update -= 1;
+                    (*this_ptr.as_ptr()).next_epoch_update -= 1;
                 }
 
                 // `Release` is needed to prevent any previous load operations in this thread from
                 // passing through.
-                (*collector_ptr.as_ptr()).state.store(
-                    u8::from((*collector_ptr.as_ptr()).announcement) | Self::INACTIVE,
+                (*this_ptr.as_ptr()).state.store(
+                    u8::from((*this_ptr.as_ptr()).announcement) | Self::INACTIVE,
                     Release,
                 );
             } else {
-                (*collector_ptr.as_ptr()).num_readers -= 1;
+                (*this_ptr.as_ptr()).num_readers -= 1;
             }
         }
     }
@@ -250,53 +275,107 @@ impl Collector {
 
     /// Returns `true` if the [`Collector`] has garbage.
     #[inline]
-    pub(super) const fn has_garbage(collector_ptr: NonNull<Collector>) -> bool {
-        unsafe { (*collector_ptr.as_ptr()).next_epoch_update != Self::CADENCE }
+    pub(super) const fn has_garbage(this_ptr: NonNull<Collector>) -> bool {
+        unsafe { (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE }
     }
 
     /// Sets the garbage flag to allow this thread to advance the global epoch.
     #[inline]
-    pub(super) const fn set_has_garbage(collector_ptr: NonNull<Collector>) {
+    pub(super) const fn set_has_garbage(this_ptr: NonNull<Collector>) {
         unsafe {
-            let next_epoch_update = (*collector_ptr.as_ptr()).next_epoch_update;
+            let next_epoch_update = (*this_ptr.as_ptr()).next_epoch_update;
             if next_epoch_update == Self::CADENCE {
-                (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
+                (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
             }
         }
     }
 
-    /// Collects garbage instances.
+    /// Collects retired memory chunks.
     #[inline]
-    pub(super) fn collect(collector_ptr: NonNull<Collector>, ptr: *mut Link) {
+    pub(super) fn collect(
+        this_ptr: NonNull<Collector>,
+        ptr: *mut Link,
+        shared_garbage_bag: *const SharedGarbageBag,
+    ) {
         unsafe {
-            (*ptr).set_next_ptr((*collector_ptr.as_ptr()).garbage_queue, Relaxed);
-            (*collector_ptr.as_ptr()).garbage_queue = ptr;
-            Self::set_has_garbage(collector_ptr);
+            if shared_garbage_bag.is_null() {
+                (*this_ptr.as_ptr()).bag.push(ptr);
+            } else {
+                (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
+                let _lock_guard = ExitGuard::new((), |()| {
+                    (*this_ptr.as_ptr()).private_bag_lock.release_lock();
+                });
+                let mut garbage_bag =
+                    match (*this_ptr.as_ptr()).private_bags.entry(shared_garbage_bag) {
+                        Entry::Vacant(vacant_entry) => vacant_entry.insert_entry(GarbageBag::new()),
+                        Entry::Occupied(occupied_entry) => occupied_entry,
+                    };
+                garbage_bag.get_mut().push(ptr);
+                let (head, tail, link_len) = (*shared_garbage_bag).export();
+                if !head.is_null() {
+                    (*tail).set_next_ptr(garbage_bag.get().current, Relaxed);
+                    garbage_bag.get_mut().current = head;
+                }
+                (*this_ptr.as_ptr())
+                    .private_bag_len
+                    .fetch_add(link_len + 1, Relaxed);
+            }
+            Self::set_has_garbage(this_ptr);
         }
     }
 
-    /// Passes its garbage instances to other threads.
+    /// Purges retired memory chunks in the specified private garbage collector.
     #[inline]
-    pub(super) fn pass_garbage() -> bool {
+    pub(super) fn purge(this_ptr: NonNull<Collector>, shared_garbage_bag: *const SharedGarbageBag) {
+        unsafe {
+            debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
+
+            let mut current_ptr = Tag::unset_tag(GLOBAL_ROOT.head.load(Acquire)).cast_mut();
+            while !current_ptr.is_null() {
+                let next_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
+                (*current_ptr).private_bag_lock.lock_sync();
+                let _lock_guard = ExitGuard::new(current_ptr, |current_ptr| {
+                    (*current_ptr).private_bag_lock.release_lock();
+                });
+                if let Some(mut garbage_bag) =
+                    (*current_ptr).private_bags.remove(&shared_garbage_bag)
+                {
+                    (*current_ptr).private_bags.shrink_to_fit();
+                    let mut link_len = 0;
+                    let (mut link, mut empty) = garbage_bag.rotate();
+                    loop {
+                        link_len += Self::dealloc(link);
+                        if empty {
+                            break;
+                        }
+                        (link, empty) = garbage_bag.rotate();
+                    }
+                    (*current_ptr).private_bag_len.fetch_sub(link_len, Relaxed);
+                }
+                current_ptr = next_ptr;
+            }
+        }
+    }
+
+    /// Suspends itself.
+    #[inline]
+    pub(super) fn suspend() -> bool {
         LOCAL_COLLECTOR.with(|local_collector| {
-            let local_collector_ptr = local_collector.get();
-            let collector_ptr = unsafe { *local_collector_ptr };
-            if collector_ptr.is_null() {
+            let local_ptr = local_collector.get();
+            let this_ptr = unsafe { *local_ptr };
+            if this_ptr.is_null() {
                 return true;
             }
-            let collector = unsafe { &*collector_ptr };
+            let collector = unsafe { &*this_ptr };
             if collector.num_readers != 0 {
                 return false;
             }
-            if !collector.prev_garbage_queue.is_null()
-                || !collector.garbage_queue.is_null()
-                || !collector.next_garbage_queue.is_null()
-            {
+            if !collector.bag.is_empty() || collector.private_bag_len.load(Relaxed) != 0 {
                 // In case the thread state is marked `Invalid`, a `Release` guard is required since
                 // any remaining garbage may be reclaimed by other threads.
                 collector.state.fetch_or(Collector::INVALID, Release);
                 unsafe {
-                    *local_collector_ptr = null_mut();
+                    *local_ptr = null_mut();
                 }
                 mark_scan_enforced();
             }
@@ -304,26 +383,34 @@ impl Collector {
         })
     }
 
-    /// Clears all the garbage instances for dropping or recycling the [`Collector`].
+    /// Deallocates the [`Link`].
+    ///
+    /// Returns the number of deallocated memory chunks.
+    pub(super) fn dealloc(mut link: *mut Link) -> usize {
+        let mut link_len = 0;
+        while !link.is_null() {
+            link_len += 1;
+            unsafe {
+                let next_ptr = (*link).next_ptr(Relaxed);
+                let _result: Result<(), _> = catch_unwind(|| {
+                    let dealloc_fn = (*link).dealloc_fn();
+                    dealloc_fn(link);
+                });
+                // Silently ignore the any errors.
+                link = next_ptr;
+            }
+        }
+        link_len
+    }
+
+    /// Clears all the retired memory chunks for dropping or recycling the [`Collector`].
     #[inline]
-    pub(super) fn clear<const ACTIVE: bool>(collector_ptr: *mut Collector) {
+    pub(super) fn clear<const ACTIVE: bool>(this_ptr: *mut Collector) {
         unsafe {
-            loop {
-                let garbage_queues = [
-                    replace(&raw mut (*collector_ptr).prev_garbage_queue, null_mut()),
-                    replace(&raw mut (*collector_ptr).garbage_queue, null_mut()),
-                    replace(&raw mut (*collector_ptr).next_garbage_queue, null_mut()),
-                ];
-                if !garbage_queues.iter().any(|q| !q.is_null()) {
-                    break;
-                }
-                for mut link in garbage_queues {
-                    while !link.is_null() {
-                        let next_link = (*link).next_ptr(Relaxed);
-                        let dealloc_fn = (*link).dealloc_fn();
-                        dealloc_fn(link);
-                        link = next_link;
-                    }
+            while !(*this_ptr).bag.is_empty() {
+                let garbage_queues = (*this_ptr).bag.pop_all();
+                for link in garbage_queues {
+                    Self::dealloc(link);
                 }
                 if !ACTIVE {
                     break;
@@ -336,7 +423,7 @@ impl Collector {
     /// Allocates a new [`Collector`].
     fn alloc() -> NonNull<Collector> {
         let ptr = arena::acquire();
-        let mut current = GLOBAL_ROOT.chain_head.load(Relaxed);
+        let mut current = GLOBAL_ROOT.head.load(Relaxed);
         loop {
             unsafe {
                 (*ptr)
@@ -348,7 +435,7 @@ impl Collector {
             let tag = Tag::into_tag(current);
             let new = Tag::update_tag(ptr, tag).cast_mut();
             if let Err(actual) = GLOBAL_ROOT
-                .chain_head
+                .head
                 .compare_exchange_weak(current, new, Release, Relaxed)
             {
                 current = actual;
@@ -360,67 +447,47 @@ impl Collector {
     }
 
     /// Acknowledges a new global epoch.
-    fn epoch_updated(collector_ptr: NonNull<Collector>) {
-        let exit_guard = ExitGuard::new((), |()| Self::end_guard(collector_ptr));
+    fn epoch_updated(this_ptr: NonNull<Collector>) {
+        let exit_guard = ExitGuard::new((), |()| Self::end_guard(this_ptr));
         unsafe {
+            debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
             debug_assert_eq!(
-                (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
-                0
-            );
-            debug_assert_eq!(
-                (*collector_ptr.as_ptr()).state.load(Relaxed),
-                u8::from((*collector_ptr.as_ptr()).announcement)
+                (*this_ptr.as_ptr()).state.load(Relaxed),
+                u8::from((*this_ptr.as_ptr()).announcement)
             );
 
-            let mut link = (*collector_ptr.as_ptr()).next_garbage_queue;
-            (*collector_ptr.as_ptr()).next_garbage_queue =
-                (*collector_ptr.as_ptr()).prev_garbage_queue;
-            (*collector_ptr.as_ptr()).prev_garbage_queue = (*collector_ptr.as_ptr()).garbage_queue;
-            (*collector_ptr.as_ptr()).garbage_queue = null_mut();
-
-            if (*collector_ptr.as_ptr()).next_garbage_queue.is_null()
-                && (*collector_ptr.as_ptr()).prev_garbage_queue.is_null()
-            {
-                (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
-            } else {
-                (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
-            }
-
-            let mut guard = ExitGuard::new(null_mut(), |mut link: *mut Link| {
-                // Something went wrong during dropping and deallocating an instance.
-                while !link.is_null() {
-                    // Previous `dealloc_fn` may have accessed `self.current_garbage_queue`.
-                    std::sync::atomic::compiler_fence(Acquire);
-                    let next_link = (*link).next_ptr(Relaxed);
-                    Collector::collect(collector_ptr, link);
-                    link = next_link;
+            if (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) != 0 {
+                (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
+                let _lock_guard = ExitGuard::new((), |()| {
+                    (*this_ptr.as_ptr()).private_bag_lock.release_lock();
+                });
+                for garbage_bag in (*this_ptr.as_ptr()).private_bags.values_mut() {
+                    let link = garbage_bag.rotate().0;
+                    let link_len = Self::dealloc(link);
+                    (*this_ptr.as_ptr())
+                        .private_bag_len
+                        .fetch_sub(link_len, Relaxed);
                 }
-                (*collector_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
-            });
-
-            while !link.is_null() {
-                // The `dealloc_fn` below may access `self.current_garbage_queue`.
-                std::sync::atomic::compiler_fence(Acquire);
-                *guard = (*link).next_ptr(Relaxed);
-                let dealloc_fn = (*link).dealloc_fn();
-                dealloc_fn(link);
-                link = *guard;
             }
-            guard.forget();
+
+            let (link, empty) = (*this_ptr.as_ptr()).bag.rotate();
+            if empty && (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0 {
+                (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
+            } else {
+                (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
+            }
+            Self::dealloc(link);
         }
 
         exit_guard.forget();
     }
 
-    /// Scans the [`Collector`] instances to update the global epoch.
-    fn scan(collector_ptr: NonNull<Collector>) {
+    /// Scans the [`Collector`] linked list to update the global epoch.
+    fn scan(this_ptr: NonNull<Collector>) {
         unsafe {
-            debug_assert_eq!(
-                (*collector_ptr.as_ptr()).state.load(Relaxed) & Self::INVALID,
-                0
-            );
+            debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INVALID, 0);
 
-            if u8::from((*collector_ptr.as_ptr()).announcement) != GLOBAL_ROOT.epoch.load(Relaxed) {
+            if u8::from((*this_ptr.as_ptr()).announcement) != GLOBAL_ROOT.epoch.load(Relaxed) {
                 // No need for further processing if the announcement is not up-to-date.
                 return;
             }
@@ -428,40 +495,39 @@ impl Collector {
             // Only one thread that acquires the chain lock is allowed to scan the thread-local
             // collectors.
             let lock_result = Self::lock_chain();
-            let Ok(mut current_collector_ptr) = lock_result else {
+            let Ok(mut current_ptr) = lock_result else {
                 return;
             };
             let _guard = ExitGuard::new((), |()| Self::unlock_chain());
 
-            let known_epoch = (*collector_ptr.as_ptr()).state.load(Relaxed);
-            let mut prev_collector_ptr: *mut Collector = null_mut();
-            while !current_collector_ptr.is_null() {
-                if collector_ptr.as_ptr() == current_collector_ptr {
-                    prev_collector_ptr = current_collector_ptr;
-                    current_collector_ptr =
-                        Link::cast::<Self>((*collector_ptr.as_ptr()).link.next_ptr(Acquire), 0);
+            let known_epoch = (*this_ptr.as_ptr()).state.load(Relaxed);
+            let mut prev_ptr: *mut Collector = null_mut();
+            while !current_ptr.is_null() {
+                if this_ptr.as_ptr() == current_ptr {
+                    prev_ptr = current_ptr;
+                    current_ptr =
+                        Link::cast::<Self>((*this_ptr.as_ptr()).link.next_ptr(Acquire), 0);
                     continue;
                 }
 
                 // `Acquire` is needed in case the other thread is inactive so that this thread
                 // needs to reclaim memory for the thread.
-                let collector_state = (*current_collector_ptr).state.load(Acquire);
-                let next_collector_ptr =
-                    Link::cast::<Self>((*current_collector_ptr).link.next_ptr(Acquire), 0);
+                let collector_state = (*current_ptr).state.load(Acquire);
+                let next_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
                 if (collector_state & Self::INVALID) != 0 {
                     // The collector is obsolete.
-                    let result = if prev_collector_ptr.is_null() {
+                    let result = if prev_ptr.is_null() {
                         GLOBAL_ROOT
-                            .chain_head
+                            .head
                             .fetch_update(
                                 Release,
-                                Relaxed,
+                                Acquire,
                                 #[inline]
                                 |p| {
                                     let tag = Tag::into_tag(p);
                                     debug_assert!(tag == Tag::First || tag == Tag::Both);
-                                    if ptr::eq(Tag::unset_tag(p), current_collector_ptr) {
-                                        Some(Tag::update_tag(next_collector_ptr, tag).cast_mut())
+                                    if ptr::eq(Tag::unset_tag(p), current_ptr) {
+                                        Some(Tag::update_tag(next_ptr, tag).cast_mut())
                                     } else {
                                         None
                                     }
@@ -469,19 +535,20 @@ impl Collector {
                             )
                             .is_ok()
                     } else {
-                        (*prev_collector_ptr)
+                        (*prev_ptr)
                             .link
-                            .set_next_ptr(next_collector_ptr.cast::<Link>(), Release);
+                            .set_next_ptr(next_ptr.cast::<Link>(), Release);
                         true
                     };
                     if result {
                         Self::collect(
-                            collector_ptr,
-                            current_collector_ptr
+                            this_ptr,
+                            current_ptr
                                 .cast::<Link>()
                                 .map_addr(|addr| addr + offset_of!(Self, link)),
+                            null(),
                         );
-                        current_collector_ptr = next_collector_ptr;
+                        current_ptr = next_ptr;
                         continue;
                     }
                 } else if (collector_state & Self::INACTIVE) == 0 && collector_state != known_epoch
@@ -489,8 +556,8 @@ impl Collector {
                     // Not ready for an epoch update.
                     return;
                 }
-                prev_collector_ptr = current_collector_ptr;
-                current_collector_ptr = next_collector_ptr;
+                prev_ptr = current_ptr;
+                current_ptr = next_ptr;
             }
 
             // A memory region can be retired after a `SeqCst` barrier in a `Guard`, and the memory
@@ -511,18 +578,17 @@ impl Collector {
         if let Ok(collector_head) = lock_result {
             let _guard = ExitGuard::new((), |()| Self::unlock_chain());
             unsafe {
-                let mut current_collector_ptr = collector_head;
-                while !current_collector_ptr.is_null() {
-                    if ((*current_collector_ptr).state.load(Acquire) & Self::INVALID) == 0 {
+                let mut current_ptr = collector_head;
+                while !current_ptr.is_null() {
+                    if ((*current_ptr).state.load(Acquire) & Self::INVALID) == 0 {
                         return false;
                     }
-                    current_collector_ptr =
-                        Link::cast::<Self>((*current_collector_ptr).link.next_ptr(Acquire), 0);
+                    current_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
                 }
 
-                // Reaching here means that there is no `Ptr` that possibly sees any garbage instances
-                // in those `Collector` instances in the chain.
-                let result = GLOBAL_ROOT.chain_head.fetch_update(
+                // Reaching here means that there is no `Ptr` that possibly sees any retired memory
+                // chunks in those `Collector` instances in the chain.
+                let result = GLOBAL_ROOT.head.fetch_update(
                     Release,
                     Relaxed,
                     #[inline]
@@ -538,12 +604,11 @@ impl Collector {
                 );
 
                 if result.is_ok() {
-                    let mut current_collector_ptr = collector_head;
-                    while !current_collector_ptr.is_null() {
-                        let next_collector_ptr =
-                            Link::cast::<Self>((*current_collector_ptr).link.next_ptr(Acquire), 0);
-                        arena::release(current_collector_ptr);
-                        current_collector_ptr = next_collector_ptr;
+                    let mut current_ptr = collector_head;
+                    while !current_ptr.is_null() {
+                        let next_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
+                        arena::release(current_ptr);
+                        current_ptr = next_ptr;
                     }
                     return true;
                 }
@@ -555,7 +620,7 @@ impl Collector {
     /// Locks the chain.
     fn lock_chain() -> Result<*mut Collector, *mut Collector> {
         GLOBAL_ROOT
-            .chain_head
+            .head
             .fetch_update(
                 Acquire,
                 Acquire,
@@ -575,7 +640,7 @@ impl Collector {
     /// Unlocks the chain.
     fn unlock_chain() {
         loop {
-            let result = GLOBAL_ROOT.chain_head.fetch_update(
+            let result = GLOBAL_ROOT.head.fetch_update(
                 Release,
                 Relaxed,
                 #[inline]
@@ -596,13 +661,109 @@ impl Collector {
             }
         }
     }
+
+    /// Drains memory chunks in private collectors into shared bags.
+    fn drain_private_bags(current_ptr: *mut Collector) {
+        // TODO! drain into `next_ptr` if not null.
+        unsafe {
+            (*current_ptr).private_bag_lock.lock_sync();
+            let _lock_guard = ExitGuard::new(current_ptr, |current_ptr| {
+                (*current_ptr).private_bag_lock.release_lock();
+            });
+
+            for (shared_garbage_bag, private_garbage_bag) in &mut (*current_ptr).private_bags {
+                let (head, tail) = private_garbage_bag.export();
+                if !head.is_null() {
+                    (**shared_garbage_bag).import(head, tail);
+                }
+            }
+            (*current_ptr).private_bags.clear();
+            (*current_ptr).private_bags.shrink_to_fit();
+            (*current_ptr).private_bag_len.store(0, Relaxed);
+        }
+    }
 }
 
 impl Drop for Collector {
     #[inline]
     fn drop(&mut self) {
-        let collector_ptr = addr_of_mut!(*self);
-        Self::clear::<false>(collector_ptr);
+        let this_ptr = addr_of_mut!(*self);
+        Self::clear::<false>(this_ptr);
+    }
+}
+
+impl GarbageBag {
+    /// Creates a new [`GarbageBag`].
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            prev: null_mut(),
+            current: null_mut(),
+            next: null_mut(),
+        }
+    }
+
+    /// Returns `true` if the [`GarbageBag`] is empty.
+    #[inline]
+    const fn is_empty(&self) -> bool {
+        self.prev.is_null() && self.current.is_null() && self.next.is_null()
+    }
+
+    /// Pushes a pointer to the current queue.
+    #[inline]
+    fn push(&mut self, ptr: *mut Link) {
+        unsafe {
+            (*ptr).set_next_ptr(self.current, Relaxed);
+            self.current = ptr;
+        }
+    }
+
+    /// Pops all the retired memory chunks from its queues.
+    #[inline]
+    const fn pop_all(&mut self) -> [*mut Link; 3] {
+        unsafe {
+            [
+                replace(&raw mut self.prev, null_mut()),
+                replace(&raw mut self.current, null_mut()),
+                replace(&raw mut self.next, null_mut()),
+            ]
+        }
+    }
+
+    /// Rotates garbage queues.
+    #[inline]
+    const fn rotate(&mut self) -> (*mut Link, bool) {
+        let link = self.next;
+        self.next = self.prev;
+        self.prev = self.current;
+        self.current = null_mut();
+
+        let empty = self.next.is_null() && self.prev.is_null();
+        (link, empty)
+    }
+
+    /// Exports all the garbage memory chunks.
+    #[inline]
+    fn export(&mut self) -> (*mut Link, *mut Link) {
+        let mut head: *mut Link = null_mut();
+        let mut tail: *mut Link = null_mut();
+        for link in [self.prev, self.current, self.next] {
+            if head.is_null() {
+                head = link;
+            }
+            if !tail.is_null() {
+                unsafe {
+                    (*tail).set_next_ptr(link, Release);
+                }
+            }
+            let mut curr = link;
+            while !curr.is_null() {
+                tail = curr;
+                curr = unsafe { (*curr).next_ptr(Acquire) };
+            }
+        }
+        debug_assert_eq!(head.is_null(), tail.is_null());
+        (head, tail)
     }
 }
 
@@ -619,20 +780,23 @@ impl Drop for CollectorAnchor {
         unsafe {
             // `LOCAL_COLLECTOR` is the last thread-local variable to be dropped.
             LOCAL_COLLECTOR.with(|local_collector| {
-                let local_collector_ptr = local_collector.get();
-                let collector_ptr = *local_collector_ptr;
-                if !collector_ptr.is_null() {
-                    (*collector_ptr).state.fetch_or(Collector::INVALID, Release);
+                let local_ptr = local_collector.get();
+                let this_ptr = *local_ptr;
+                if !this_ptr.is_null() {
+                    if (*this_ptr).private_bag_len.load(Relaxed) != 0 {
+                        Collector::drain_private_bags(this_ptr);
+                    }
+                    (*this_ptr).state.fetch_or(Collector::INVALID, Release);
                 }
 
                 let mut temp_collector = Collector::new();
-                *local_collector_ptr = addr_of_mut!(temp_collector);
+                *local_ptr = addr_of_mut!(temp_collector);
                 if !Collector::clear_chain() {
                     mark_scan_enforced();
                 }
 
                 Collector::clear::<true>(addr_of_mut!(temp_collector));
-                *local_collector_ptr = null_mut();
+                *local_ptr = null_mut();
             });
         }
     }
@@ -642,7 +806,7 @@ impl Drop for CollectorAnchor {
 /// chain.
 fn mark_scan_enforced() {
     // `Tag::Second` indicates that there is a garbage `Collector`.
-    let _result = GLOBAL_ROOT.chain_head.fetch_update(
+    let _result = GLOBAL_ROOT.head.fetch_update(
         Release,
         Relaxed,
         #[inline]
@@ -665,5 +829,5 @@ thread_local! {
 /// The global and default [`CollectorRoot`].
 static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
     epoch: AtomicU8::new(0),
-    chain_head: AtomicPtr::new(null_mut()),
+    head: AtomicPtr::new(null_mut()),
 };

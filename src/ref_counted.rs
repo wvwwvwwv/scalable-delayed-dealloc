@@ -1,7 +1,7 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::mem::offset_of;
 use std::ops::Deref;
-use std::ptr::NonNull;
+use std::ptr::{NonNull, null};
 use std::sync::atomic::Ordering::{self, Relaxed};
 
 use super::collector::Collector;
@@ -152,6 +152,14 @@ impl<T> RefCounted<T> {
         self_ptr.cast::<T>()
     }
 
+    /// Returns a pointer to the [`Link`].
+    #[inline]
+    pub(super) fn link_ptr(self_ptr: *const Self) -> *const Link {
+        self_ptr
+            .map_addr(|addr| addr + offset_of!(Self, link))
+            .cast::<Link>()
+    }
+
     /// Returns a non-null pointer to the instance.
     #[inline]
     pub(super) const fn inst_non_null_ptr(self_ptr: NonNull<Self>) -> NonNull<T> {
@@ -161,11 +169,7 @@ impl<T> RefCounted<T> {
     /// Passes a pointer to [`RefCounted`] to the garbage collector.
     #[inline]
     pub(super) fn pass_to_collector(ptr: *mut Self) {
-        Collector::collect(
-            Collector::current(),
-            ptr.map_addr(|addr| addr + offset_of!(Self, link))
-                .cast::<Link>(),
-        );
+        Collector::collect(Collector::current(), Self::link_ptr(ptr).cast_mut(), null());
     }
 }
 

@@ -22,6 +22,9 @@ pub use guard::Guard;
 mod linked_list;
 pub use linked_list::{LinkedEntry, LinkedList};
 
+mod private_collector;
+pub use private_collector::PrivateCollector;
+
 mod owned;
 pub use owned::Owned;
 
@@ -71,7 +74,7 @@ mod ref_counted;
 #[inline]
 #[must_use]
 pub fn suspend() -> bool {
-    collector::Collector::pass_garbage()
+    collector::Collector::suspend()
 }
 
 #[cfg(test)]

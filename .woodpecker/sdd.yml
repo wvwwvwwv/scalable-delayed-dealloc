@@ -15,6 +15,7 @@ steps:
       - cargo test -p examples
       - cargo test --release
       - cargo test --release -p examples
+      - RUST_BACKTRACE=0 cargo test -p extended_tests -- --nocapture
   32-bit:
     when:
       event: [push, pull_request]
@@ -31,6 +32,7 @@ steps:
       - rustup target add i686-unknown-linux-gnu
       - cargo test --target i686-unknown-linux-gnu
       - cargo test --target i686-unknown-linux-gnu -p examples
+      - RUST_BACKTRACE=0 cargo test --target i686-unknown-linux-gnu -p extended_tests
   linter:
     when:
       event: [push, pull_request]
@@ -46,8 +48,10 @@ steps:
       - rustup component add clippy
       - cargo fmt -- --check
       - cargo fmt -p examples --check
+      - cargo fmt -p extended_tests --check
       - cargo clippy --all
       - cargo clippy -p examples --all
+      - cargo clippy -p extended_tests --all
       - cargo doc --document-private-items
   msrv:
     when:

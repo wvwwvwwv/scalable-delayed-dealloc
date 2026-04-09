@@ -105,10 +105,16 @@ impl Epoch {
         }
     }
 
-    /// Construct an [`Epoch`] from a [`u8`] value.
+    /// Constructs an [`Epoch`] from a [`u8`] value.
     #[inline]
     pub(super) const fn from_u8(value: u8) -> Epoch {
         Epoch { value }
+    }
+
+    /// Converts an [`Epoch`] into a [`u8`] value.
+    #[inline]
+    pub(super) const fn into_u8(epoch: Epoch) -> u8 {
+        epoch.value
     }
 }
 
@@ -130,6 +136,6 @@ impl TryFrom<u8> for Epoch {
 impl From<Epoch> for u8 {
     #[inline]
     fn from(epoch: Epoch) -> Self {
-        epoch.value
+        Epoch::into_u8(epoch)
     }
 }

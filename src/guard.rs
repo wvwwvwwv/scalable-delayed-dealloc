@@ -1,9 +1,11 @@
 use std::panic::{RefUnwindSafe, UnwindSafe};
-use std::ptr::NonNull;
+use std::ptr::{NonNull, null};
 
 use super::Epoch;
 use super::collector::Collector;
 use super::link::DeferredClosure;
+use super::link::Link;
+use super::private_collector::SharedGarbageBag;
 
 /// [`Guard`] allows the user to read [`AtomicShared`](super::AtomicShared) and keeps the
 /// underlying instance pinned to the thread.
@@ -174,7 +176,17 @@ impl Guard {
     /// ```
     #[inline]
     pub fn defer_execute<F: 'static + FnOnce()>(&self, f: F) {
-        Collector::collect(self.collector_ptr, DeferredClosure::alloc(f));
+        Collector::collect(self.collector_ptr, DeferredClosure::alloc(f), null());
+    }
+
+    /// Collects the memory chunk.
+    pub(super) fn collect(&self, ptr: *mut Link, shared_garbage_bag: *const SharedGarbageBag) {
+        Collector::collect(self.collector_ptr, ptr, shared_garbage_bag);
+    }
+
+    /// Purges all the memory regions in the private collector.
+    pub(super) fn purge(&self, shared_garbage_bag: *const SharedGarbageBag) {
+        Collector::purge(self.collector_ptr, shared_garbage_bag);
     }
 }
 
