@@ -175,14 +175,4 @@ impl SharedGarbageBag {
         }
         (head, tail, link_len)
     }
-
-    /// Imports a linked list of memory chunks.
-    #[inline]
-    pub(super) fn import(&self, head: *mut Link, tail: *mut Link) {
-        debug_assert!(!head.is_null() && !tail.is_null());
-        let _result = self.0.fetch_update(Release, Acquire, |head_ptr| unsafe {
-            (*tail).set_next_ptr(head_ptr, Release);
-            Some(head)
-        });
-    }
 }

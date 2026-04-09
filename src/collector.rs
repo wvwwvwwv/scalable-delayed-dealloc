@@ -36,9 +36,6 @@ pub(super) struct Collector {
     num_readers: u32,
     /// Garbage bag,
     bag: GarbageBag,
-    /// Garbage collectors.
-    #[allow(dead_code)] // TODO!
-    garbage_collectors: *mut Collector,
     /// Number of retired memory chunks in private garbage bags.
     private_bag_len: AtomicUsize,
     /// Private garbage bags.
@@ -112,7 +109,6 @@ impl Collector {
             arena_slot: u8::MAX,
             num_readers: 0,
             bag: GarbageBag::new(),
-            garbage_collectors: null_mut(),
             private_bag_len: AtomicUsize::new(0),
             private_bags: HashMap::with_hasher(BuildHasherDefault::new()),
             private_bag_lock: Lock::new(),
@@ -210,7 +206,7 @@ impl Collector {
                 if (*this_ptr.as_ptr()).announcement != new_epoch {
                     (*this_ptr.as_ptr()).announcement = new_epoch;
                     if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE {
-                        Collector::epoch_updated(this_ptr);
+                        Collector::rotate::<false>(this_ptr);
                     }
                 }
             } else {
@@ -446,16 +442,9 @@ impl Collector {
         unsafe { NonNull::new_unchecked(ptr) }
     }
 
-    /// Acknowledges a new global epoch.
-    fn epoch_updated(this_ptr: NonNull<Collector>) {
-        let exit_guard = ExitGuard::new((), |()| Self::end_guard(this_ptr));
+    /// Rotates garbage bags.
+    fn rotate<const CLEAR: bool>(this_ptr: NonNull<Collector>) {
         unsafe {
-            debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
-            debug_assert_eq!(
-                (*this_ptr.as_ptr()).state.load(Relaxed),
-                u8::from((*this_ptr.as_ptr()).announcement)
-            );
-
             if (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) != 0 {
                 (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
                 let _lock_guard = ExitGuard::new((), |()| {
@@ -468,6 +457,11 @@ impl Collector {
                         .private_bag_len
                         .fetch_sub(link_len, Relaxed);
                 }
+
+                if CLEAR && (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0 {
+                    (*this_ptr.as_ptr()).private_bags.clear();
+                    (*this_ptr.as_ptr()).private_bags.shrink_to_fit();
+                }
             }
 
             let (link, empty) = (*this_ptr.as_ptr()).bag.rotate();
@@ -478,8 +472,6 @@ impl Collector {
             }
             Self::dealloc(link);
         }
-
-        exit_guard.forget();
     }
 
     /// Scans the [`Collector`] linked list to update the global epoch.
@@ -514,7 +506,10 @@ impl Collector {
                 // needs to reclaim memory for the thread.
                 let collector_state = (*current_ptr).state.load(Acquire);
                 let next_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
-                if (collector_state & Self::INVALID) != 0 {
+                if (collector_state & Self::INVALID) != 0
+                    && ((*current_ptr).private_bag_len.load(Relaxed) == 0
+                        || Collector::try_rotate(current_ptr, known_epoch))
+                {
                     // The collector is obsolete.
                     let result = if prev_ptr.is_null() {
                         GLOBAL_ROOT
@@ -580,7 +575,9 @@ impl Collector {
             unsafe {
                 let mut current_ptr = collector_head;
                 while !current_ptr.is_null() {
-                    if ((*current_ptr).state.load(Acquire) & Self::INVALID) == 0 {
+                    if ((*current_ptr).state.load(Acquire) & Self::INVALID) == 0
+                        || (*current_ptr).private_bag_len.load(Relaxed) != 0
+                    {
                         return false;
                     }
                     current_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
@@ -662,24 +659,23 @@ impl Collector {
         }
     }
 
-    /// Drains memory chunks in private collectors into shared bags.
-    fn drain_private_bags(current_ptr: *mut Collector) {
-        // TODO! drain into `next_ptr` if not null.
+    /// Tries to rotate garbage bags.
+    #[inline]
+    fn try_rotate(current_ptr: *mut Collector, epoch: u8) -> bool {
         unsafe {
-            (*current_ptr).private_bag_lock.lock_sync();
-            let _lock_guard = ExitGuard::new(current_ptr, |current_ptr| {
-                (*current_ptr).private_bag_lock.release_lock();
-            });
-
-            for (shared_garbage_bag, private_garbage_bag) in &mut (*current_ptr).private_bags {
-                let (head, tail) = private_garbage_bag.export();
-                if !head.is_null() {
-                    (**shared_garbage_bag).import(head, tail);
-                }
+            if u8::from((*current_ptr).announcement) == epoch {
+                return false;
             }
-            (*current_ptr).private_bags.clear();
-            (*current_ptr).private_bags.shrink_to_fit();
-            (*current_ptr).private_bag_len.store(0, Relaxed);
+            Epoch::try_from(epoch)
+                .ok()
+                .and_then(|epoch| {
+                    (*current_ptr).announcement = epoch;
+                    NonNull::new(current_ptr)
+                })
+                .is_some_and(|collector_ptr| {
+                    Collector::rotate::<true>(collector_ptr);
+                    (*collector_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0
+                })
         }
     }
 }
@@ -741,30 +737,6 @@ impl GarbageBag {
         let empty = self.next.is_null() && self.prev.is_null();
         (link, empty)
     }
-
-    /// Exports all the garbage memory chunks.
-    #[inline]
-    fn export(&mut self) -> (*mut Link, *mut Link) {
-        let mut head: *mut Link = null_mut();
-        let mut tail: *mut Link = null_mut();
-        for link in [self.prev, self.current, self.next] {
-            if head.is_null() {
-                head = link;
-            }
-            if !tail.is_null() {
-                unsafe {
-                    (*tail).set_next_ptr(link, Release);
-                }
-            }
-            let mut curr = link;
-            while !curr.is_null() {
-                tail = curr;
-                curr = unsafe { (*curr).next_ptr(Acquire) };
-            }
-        }
-        debug_assert_eq!(head.is_null(), tail.is_null());
-        (head, tail)
-    }
 }
 
 impl CollectorAnchor {
@@ -783,9 +755,6 @@ impl Drop for CollectorAnchor {
                 let local_ptr = local_collector.get();
                 let this_ptr = *local_ptr;
                 if !this_ptr.is_null() {
-                    if (*this_ptr).private_bag_len.load(Relaxed) != 0 {
-                        Collector::drain_private_bags(this_ptr);
-                    }
                     (*this_ptr).state.fetch_or(Collector::INVALID, Release);
                 }
 
