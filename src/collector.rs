@@ -337,32 +337,6 @@ impl Collector {
         }
     }
 
-    /// Suspends itself.
-    #[inline]
-    pub(super) fn suspend() -> bool {
-        LOCAL_COLLECTOR.with(|local_collector| {
-            let local_ptr = local_collector.get();
-            let this_ptr = unsafe { *local_ptr };
-            if this_ptr.is_null() {
-                return true;
-            }
-            let collector = unsafe { &*this_ptr };
-            if collector.num_readers != 0 {
-                return false;
-            }
-            if !collector.bag.is_empty() || collector.private_bag_len.load(Relaxed) != 0 {
-                // In case the thread state is marked `Invalid`, a `Release` guard is required since
-                // any remaining garbage may be reclaimed by other threads.
-                collector.state.fetch_or(Collector::INVALID, Release);
-                unsafe {
-                    *local_ptr = null_mut();
-                }
-                mark_scan_enforced();
-            }
-            true
-        })
-    }
-
     /// Deallocates the [`Link`].
     ///
     /// Returns the number of deallocated memory chunks.
@@ -384,6 +358,8 @@ impl Collector {
     }
 
     /// Clears all the retired memory chunks for dropping or recycling the [`Collector`].
+    ///
+    /// Returns `false` if the cleanup failed.
     #[inline]
     pub(super) fn clear<const TRY_COMPLETE_CLEANUP: bool>(this_ptr: *mut Collector) -> bool {
         if TRY_COMPLETE_CLEANUP && !Tag::unset_tag(GLOBAL_ROOT.head.load(Acquire)).is_null() {
@@ -418,6 +394,10 @@ impl Collector {
                 {
                     // A thread was spawned and the thread may hold a reference to a memory
                     // chunk in this `Collector`.
+                    //
+                    // - `drop` spawned a thread that has a pointer to a newly created instance.
+                    // - The instance is pushed to this `Collector`.
+                    // - The spawned thread may read the instance.
                     return false;
                 }
             }
@@ -436,17 +416,23 @@ impl Collector {
     /// Allocates a new [`Collector`].
     fn alloc() -> NonNull<Collector> {
         let ptr = arena::acquire();
+        Self::push(ptr);
+        unsafe { NonNull::new_unchecked(ptr) }
+    }
+
+    /// Pushes the [`Collector`] into the chain.
+    fn push(collector: *mut Collector) {
         let mut current = GLOBAL_ROOT.head.load(Relaxed);
         loop {
             unsafe {
-                (*ptr)
+                (*collector)
                     .link
                     .set_next_ptr(Tag::unset_tag(current).cast_mut().cast::<Link>(), Relaxed);
             }
 
             // It keeps the tag intact.
             let tag = Tag::into_tag(current);
-            let new = Tag::update_tag(ptr, tag).cast_mut();
+            let new = Tag::update_tag(collector, tag).cast_mut();
             if let Err(actual) = GLOBAL_ROOT
                 .head
                 .compare_exchange(current, new, Release, Relaxed)
@@ -456,7 +442,6 @@ impl Collector {
                 break;
             }
         }
-        unsafe { NonNull::new_unchecked(ptr) }
     }
 
     /// Rotates garbage bags.
@@ -758,6 +743,9 @@ impl CollectorAnchor {
     }
 
     /// Tries to clean up the entire [`Collector`] chain if all are invalid.
+    ///
+    /// Returns `false` if a new `Collector` was added to the chain or it found a `Collector` in a
+    /// valid state.
     fn try_cleanup(temp_collector: *mut Collector) -> bool {
         let lock_result = Collector::lock_chain();
         let Ok(collector_head) = lock_result else {
@@ -765,6 +753,7 @@ impl CollectorAnchor {
         };
         let _guard = Defer::new((), |()| Collector::unlock_chain());
         if collector_head != temp_collector {
+            // A new `Collector` was added to the chain.
             return false;
         }
 
@@ -780,8 +769,6 @@ impl CollectorAnchor {
                 current_ptr = Link::cast::<Collector>((*current_ptr).link.next_ptr(Acquire), 0);
             }
 
-            // Reaching here means that there is no `Ptr` that possibly sees any retired memory
-            // chunks in those `Collector` instances in the chain.
             let result = GLOBAL_ROOT.head.fetch_update(
                 Release,
                 Relaxed,
@@ -818,7 +805,6 @@ impl Drop for CollectorAnchor {
     #[inline]
     fn drop(&mut self) {
         unsafe {
-            // `LOCAL_COLLECTOR` is the last thread-local variable to be dropped.
             LOCAL_COLLECTOR.with(|local_collector| {
                 let local_ptr = local_collector.get();
                 let this_ptr = *local_ptr;
@@ -831,18 +817,20 @@ impl Drop for CollectorAnchor {
                     return;
                 };
                 *local_ptr = temp_collector.as_ptr();
-                if Self::try_cleanup(temp_collector.as_ptr())
-                    && Collector::clear::<true>(temp_collector.as_ptr())
-                {
-                    *local_ptr = null_mut();
-                    arena::release(temp_collector.as_ptr());
-                } else {
-                    (*temp_collector.as_ptr())
-                        .state
-                        .fetch_or(Collector::INVALID, Release);
-                    *local_ptr = null_mut();
-                    mark_scan_enforced();
+                if Self::try_cleanup(temp_collector.as_ptr()) {
+                    if Collector::clear::<true>(temp_collector.as_ptr()) {
+                        *local_ptr = null_mut();
+                        arena::release(temp_collector.as_ptr());
+                        return;
+                    }
+                    Collector::push(temp_collector.as_ptr());
                 }
+
+                (*temp_collector.as_ptr())
+                    .state
+                    .fetch_or(Collector::INVALID, Release);
+                *local_ptr = null_mut();
+                mark_scan_enforced();
             });
         }
     }

@@ -11,7 +11,7 @@ use crate::collector::Collector;
 use crate::link::Link;
 use crate::{
     AtomicOwned, AtomicRaw, AtomicShared, Bag, Guard, Owned, PrivateCollector, Ptr, Queue, RawPtr,
-    Shared, Stack, Tag, bag, suspend,
+    Shared, Stack, Tag, bag,
 };
 
 static_assertions::assert_eq_size!(Collector, [u64; 16]);
@@ -451,8 +451,6 @@ fn reclaim_collector() {
     let num_iter = 16;
 
     for _ in 0..num_iter {
-        assert!(suspend());
-
         thread::scope(|s| {
             for _ in 0..num_threads {
                 assert!(
@@ -482,8 +480,6 @@ fn reclaim_collector_nested() {
     let num_iter = if cfg!(miri) { 4 } else { 16 };
 
     for _ in 0..num_iter {
-        assert!(suspend());
-
         thread::scope(|s| {
             let threads: Vec<_> = (0..num_threads)
                 .map(|_| {
@@ -648,7 +644,6 @@ fn private_collector_nested() {
             .0
             .collect_owned(private_collector_o, &guard);
     }
-    Guard::new().accelerate();
     assert_eq!(INST_CNT.load(Relaxed), 2);
     drop(private_collector_s);
     assert_eq!(INST_CNT.load(Relaxed), 0); // TODO! 1. assertion failure, 2. SIGSEGV.
@@ -693,10 +688,7 @@ fn atomic_shared_parallel() {
                     }
                     assert!(ptr.tag() == Tag::None || ptr.tag() == Tag::Second);
                 }
-                assert!(!suspend());
                 drop(guard);
-
-                assert!(suspend());
 
                 atomic_shared.update_tag_if(Tag::None, |_| true, Relaxed, Relaxed);
 

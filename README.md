@@ -20,7 +20,7 @@ The delayed deallocation algorithm is based on a variant of epoch-based reclamat
 * `AtomicRaw` and `Owned` for manual pointer operations.
 
 ```rust
-use sdd::{suspend, AtomicOwned, AtomicRaw, AtomicShared, Guard, Owned, Ptr, RawPtr, Shared, Tag};
+use sdd::{AtomicOwned, AtomicRaw, AtomicShared, Guard, Owned, Ptr, RawPtr, Shared, Tag};
 use std::sync::atomic::Ordering::Relaxed;
 
 // `AtomicOwned<T>` and `Owned<T>` are smart pointers that exclusively own an instance of type `T`.
@@ -110,10 +110,6 @@ drop(guard);
 // `sdd::Owned` and `sdd::Shared` can be nested.
 let shared_nested: Shared<Owned<Shared<usize>>> = Shared::new(Owned::new(Shared::new(20)));
 assert_eq!(***shared_nested, 20);
-
-// If the thread is expected to lie dormant for a while, call `suspend()` to allow
-// others to reclaim the memory.
-suspend();
 ```
 
 ## Memory Overhead

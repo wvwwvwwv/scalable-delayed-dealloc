@@ -51,30 +51,5 @@ mod collector;
 mod link;
 mod ref_counted;
 
-/// Suspends the garbage collector of the current thread.
-///
-/// It returns `false` if there is an active [`Guard`] in the thread. Otherwise, it passes all its
-/// retired instances to a free flowing garbage container that can be cleaned up by other threads.
-///
-/// # Examples
-///
-/// ```
-/// use sdd::{suspend, Guard};
-///
-/// assert!(suspend());
-///
-/// {
-///     let guard = Guard::new();
-///     assert!(!suspend());
-/// }
-///
-/// assert!(suspend());
-/// ```
-#[inline]
-#[must_use]
-pub fn suspend() -> bool {
-    collector::Collector::suspend()
-}
-
 #[cfg(test)]
 mod tests;
