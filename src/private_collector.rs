@@ -14,6 +14,12 @@ use super::{Guard, Owned, Shared};
 /// When the [`PrivateCollector`] is dropped, it performs an aggressive reclamation; it purges all
 /// remaining memory chunks that it has collected in its lifetime without verifying if there are
 /// still active [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr).
+///
+/// # Safety
+///
+/// Using [`PrivateCollector`] for types that do not implement [`Send`] is unsafe, as their
+/// instances may be dropped on an arbitrary thread. See [`collect_owned`](Self::collect_owned) and
+/// [`collect_shared`](Self::collect_shared) for more safety notes.
 pub struct PrivateCollector {
     /// [`SharedGarbageBag`] that is shared among multiple threads.
     ///
@@ -53,6 +59,9 @@ impl PrivateCollector {
     /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) still point to the memory held by the
     /// [`Owned`].
     ///
+    /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
+    /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads.
+    ///
     /// # Examples
     ///
     /// ```
@@ -88,6 +97,9 @@ impl PrivateCollector {
     /// caller must ensure that the [`PrivateCollector`] is not dropped while any
     /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) still point to the memory held by the
     /// [`Shared`].
+    ///
+    /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
+    /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads.
     ///
     /// # Examples
     ///

@@ -2,7 +2,7 @@ use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::mem::offset_of;
+use std::mem::{ManuallyDrop, offset_of, take};
 use std::panic::catch_unwind;
 use std::ptr::{self, NonNull, addr_of_mut, null, null_mut, replace};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
@@ -15,7 +15,6 @@ use loom::sync::atomic::fence;
 use saa::Lock;
 
 use super::arena;
-use super::exit_guard::ExitGuard;
 use super::link::Link;
 use super::private_collector::SharedGarbageBag;
 use super::{Epoch, Tag};
@@ -59,21 +58,9 @@ pub(super) struct CollectorRoot {
 #[derive(Default)]
 struct PointerHasher(u64);
 
-impl Hasher for PointerHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write_usize(&mut self, addr: usize) {
-        self.0 = (addr / align_of::<SharedGarbageBag>()) as u64;
-    }
-
-    #[inline]
-    fn write(&mut self, _bytes: &[u8]) {
-        unimplemented!();
-    }
+/// [`Defer`] executes the closure when the scope exits.
+struct Defer<T, F: FnOnce(T)> {
+    drop_callback: ManuallyDrop<(T, F)>,
 }
 
 /// Garbage bag, temporarily storing memory chunks that are potentially accessible.
@@ -298,7 +285,7 @@ impl Collector {
                 (*this_ptr.as_ptr()).bag.push(ptr);
             } else {
                 (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
-                let _lock_guard = ExitGuard::new((), |()| {
+                let _lock_guard = Defer::new((), |()| {
                     (*this_ptr.as_ptr()).private_bag_lock.release_lock();
                 });
                 let mut garbage_bag =
@@ -330,21 +317,18 @@ impl Collector {
             while !current_ptr.is_null() {
                 let next_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
                 (*current_ptr).private_bag_lock.lock_sync();
-                let _lock_guard = ExitGuard::new(current_ptr, |current_ptr| {
+                let lock_guard = Defer::new(current_ptr, |current_ptr| {
                     (*current_ptr).private_bag_lock.release_lock();
                 });
                 if let Some(mut garbage_bag) =
                     (*current_ptr).private_bags.remove(&shared_garbage_bag)
                 {
                     (*current_ptr).private_bags.shrink_to_fit();
+                    drop(lock_guard);
+
                     let mut link_len = 0;
-                    let (mut link, mut empty) = garbage_bag.rotate();
-                    loop {
+                    for link in garbage_bag.pop_all() {
                         link_len += Self::dealloc(link);
-                        if empty {
-                            break;
-                        }
-                        (link, empty) = garbage_bag.rotate();
                     }
                     (*current_ptr).private_bag_len.fetch_sub(link_len, Relaxed);
                 }
@@ -401,16 +385,28 @@ impl Collector {
 
     /// Clears all the retired memory chunks for dropping or recycling the [`Collector`].
     #[inline]
-    pub(super) fn clear<const ACTIVE: bool>(this_ptr: *mut Collector) {
+    pub(super) fn clear(this_ptr: *mut Collector) {
         unsafe {
-            while !(*this_ptr).bag.is_empty() {
+            while !(*this_ptr).bag.is_empty() || (*this_ptr).private_bag_len.load(Relaxed) != 0 {
                 let garbage_queues = (*this_ptr).bag.pop_all();
                 for link in garbage_queues {
                     Self::dealloc(link);
                 }
-                if !ACTIVE {
-                    break;
+
+                (*this_ptr).private_bag_lock.lock_sync();
+                let lock_guard = Defer::new(this_ptr, |this_ptr| {
+                    (*this_ptr).private_bag_lock.release_lock();
+                });
+                let mut private_bags = take(&mut (*this_ptr).private_bags);
+                drop(lock_guard);
+
+                for garbage_bag in private_bags.values_mut() {
+                    for link in garbage_bag.pop_all() {
+                        let link_len = Self::dealloc(link);
+                        (*this_ptr).private_bag_len.fetch_sub(link_len, Relaxed);
+                    }
                 }
+
                 std::sync::atomic::compiler_fence(Acquire);
             }
         }
@@ -445,32 +441,48 @@ impl Collector {
     /// Rotates garbage bags.
     fn rotate<const CLEAR: bool>(this_ptr: NonNull<Collector>) {
         unsafe {
-            if (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) != 0 {
-                (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
-                let _lock_guard = ExitGuard::new((), |()| {
-                    (*this_ptr.as_ptr()).private_bag_lock.release_lock();
-                });
-                for garbage_bag in (*this_ptr.as_ptr()).private_bags.values_mut() {
-                    let link = garbage_bag.rotate().0;
-                    let link_len = Self::dealloc(link);
-                    (*this_ptr.as_ptr())
-                        .private_bag_len
-                        .fetch_sub(link_len, Relaxed);
-                }
-
-                if CLEAR && (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0 {
-                    (*this_ptr.as_ptr()).private_bags.clear();
-                    (*this_ptr.as_ptr()).private_bags.shrink_to_fit();
-                }
-            }
-
-            let (link, empty) = (*this_ptr.as_ptr()).bag.rotate();
+            let (mut link, empty) = (*this_ptr.as_ptr()).bag.rotate();
             if empty && (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0 {
                 (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
             } else {
                 (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
             }
             Self::dealloc(link);
+
+            if (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) != 0 {
+                (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
+                let lock_guard = Defer::new((), |()| {
+                    (*this_ptr.as_ptr()).private_bag_lock.release_lock();
+                });
+
+                link = null_mut();
+                for garbage_bag in (*this_ptr.as_ptr()).private_bags.values_mut() {
+                    let head = garbage_bag.rotate().0;
+                    if !head.is_null() {
+                        let mut tail = head;
+                        loop {
+                            let next = (*tail).next_ptr(Relaxed);
+                            if next.is_null() {
+                                break;
+                            }
+                            tail = next;
+                        }
+
+                        if link.is_null() {
+                            link = head;
+                        } else {
+                            (*tail).set_next_ptr(link, Relaxed);
+                            link = head;
+                        }
+                    }
+                }
+                drop(lock_guard);
+
+                let link_len = Self::dealloc(link);
+                (*this_ptr.as_ptr())
+                    .private_bag_len
+                    .fetch_sub(link_len, Relaxed);
+            }
         }
     }
 
@@ -490,7 +502,7 @@ impl Collector {
             let Ok(mut current_ptr) = lock_result else {
                 return;
             };
-            let _guard = ExitGuard::new((), |()| Self::unlock_chain());
+            let _guard = Defer::new((), |()| Self::unlock_chain());
 
             let known_epoch = (*this_ptr.as_ptr()).state.load(Relaxed);
             let mut prev_ptr: *mut Collector = null_mut();
@@ -571,7 +583,7 @@ impl Collector {
     fn clear_chain() -> bool {
         let lock_result = Self::lock_chain();
         if let Ok(collector_head) = lock_result {
-            let _guard = ExitGuard::new((), |()| Self::unlock_chain());
+            let _guard = Defer::new((), |()| Self::unlock_chain());
             unsafe {
                 let mut current_ptr = collector_head;
                 while !current_ptr.is_null() {
@@ -680,14 +692,40 @@ impl Collector {
     }
 }
 
-impl Drop for Collector {
+impl Hasher for PointerHasher {
     #[inline]
-    fn drop(&mut self) {
-        let this_ptr = addr_of_mut!(*self);
-        Self::clear::<false>(this_ptr);
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write_usize(&mut self, addr: usize) {
+        self.0 = (addr / align_of::<SharedGarbageBag>()) as u64;
+    }
+
+    #[inline]
+    fn write(&mut self, _bytes: &[u8]) {
+        unimplemented!();
     }
 }
 
+impl<T, F: FnOnce(T)> Defer<T, F> {
+    /// Creates a new [`Defer`] with the specified variables captured.
+    #[inline]
+    pub(crate) const fn new(captured: T, drop_callback: F) -> Self {
+        Self {
+            drop_callback: ManuallyDrop::new((captured, drop_callback)),
+        }
+    }
+}
+
+impl<T, F: FnOnce(T)> Drop for Defer<T, F> {
+    #[inline]
+    fn drop(&mut self) {
+        let (c, f) = unsafe { ManuallyDrop::take(&mut self.drop_callback) };
+        f(c);
+    }
+}
 impl GarbageBag {
     /// Creates a new [`GarbageBag`].
     #[inline]
@@ -764,7 +802,7 @@ impl Drop for CollectorAnchor {
                     mark_scan_enforced();
                 }
 
-                Collector::clear::<true>(addr_of_mut!(temp_collector));
+                Collector::clear(addr_of_mut!(temp_collector));
                 *local_ptr = null_mut();
             });
         }

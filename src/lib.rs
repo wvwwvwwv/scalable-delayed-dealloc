@@ -48,7 +48,6 @@ pub use tag::Tag;
 
 mod arena;
 mod collector;
-mod exit_guard;
 mod link;
 mod ref_counted;
 

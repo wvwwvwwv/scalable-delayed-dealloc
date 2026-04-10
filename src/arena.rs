@@ -51,6 +51,7 @@ pub(super) fn acquire() -> *mut Collector {
 
 /// Releases a [`Collector`].
 pub(super) fn release(ptr: *mut Collector) {
+    Collector::clear(ptr);
     let slot = unsafe { (*ptr).slot() };
     if slot == u8::MAX {
         unsafe {
@@ -58,7 +59,6 @@ pub(super) fn release(ptr: *mut Collector) {
             dealloc(ptr.cast::<u8>(), Layout::new::<Collector>());
         }
     } else {
-        Collector::clear::<false>(ptr);
         let arena_slot = &GLOBAL_COLLECTOR_ARENA.0[slot as usize];
         let collector_arena = GLOBAL_COLLECTOR_ARENA.1[slot as usize].load(Acquire);
         let collector_slot = (ptr.addr() - collector_arena.addr()) / size_of::<Collector>();

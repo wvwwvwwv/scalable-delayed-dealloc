@@ -583,6 +583,42 @@ fn private_collector_parallel() {
 }
 
 #[test]
+fn private_collector_nested() {
+    static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+
+    struct O(PrivateCollector);
+    struct S(O);
+
+    let private_collector_o = Owned::new(O(PrivateCollector::new()));
+    let private_collector_s = Arc::new(S(O(PrivateCollector::new())));
+    let shared = Shared::new(R::new(&INST_CNT, 0, 0));
+    let owned = Owned::new(R::new(&INST_CNT, 0, 0));
+
+    let thread = std::thread::spawn(move || {
+        let guard = Guard::new();
+        unsafe {
+            private_collector_o.0.collect_owned(owned, &guard);
+        }
+        private_collector_o
+    });
+    let guard = Guard::new();
+    unsafe {
+        assert!(private_collector_s.0.0.collect_shared(shared, &guard));
+    }
+    let private_collector_o = thread.join().unwrap();
+    unsafe {
+        private_collector_s
+            .0
+            .0
+            .collect_owned(private_collector_o, &guard);
+    }
+    Guard::new().accelerate();
+    assert_eq!(INST_CNT.load(Relaxed), 2);
+    drop(private_collector_s);
+    assert_eq!(INST_CNT.load(Relaxed), 0);
+}
+
+#[test]
 fn atomic_shared_parallel() {
     let atomic_shared: Shared<AtomicShared<String>> =
         Shared::new(AtomicShared::new(String::from("How are you?")));
