@@ -196,7 +196,7 @@ impl Collector {
                 if (*this_ptr.as_ptr()).announcement != new_epoch {
                     (*this_ptr.as_ptr()).announcement = new_epoch;
                     if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE {
-                        Collector::rotate(this_ptr);
+                        Collector::rotate_bags(this_ptr);
                     }
                 }
             } else {
@@ -445,46 +445,13 @@ impl Collector {
     }
 
     /// Rotates garbage bags.
-    fn rotate(this_ptr: NonNull<Collector>) {
+    fn rotate_bags(this_ptr: NonNull<Collector>) {
         unsafe {
-            let (mut link, empty) = (*this_ptr.as_ptr()).bag.rotate();
+            let (link, empty) = (*this_ptr.as_ptr()).bag.rotate();
             Self::dealloc(link);
 
             if (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) != 0 {
-                (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
-                let lock_guard = Defer::new((), |()| {
-                    (*this_ptr.as_ptr()).private_bag_lock.release_lock();
-                });
-
-                link = null_mut();
-                for garbage_bag in (*this_ptr.as_ptr()).private_bags.values_mut() {
-                    let head = garbage_bag.rotate().0;
-                    if link.is_null() {
-                        link = head;
-                        continue;
-                    }
-                    if !head.is_null() {
-                        let mut tail = head;
-                        loop {
-                            let next = (*tail).next_ptr(Relaxed);
-                            if next.is_null() {
-                                break;
-                            }
-                            tail = next;
-                        }
-                        (*tail).set_next_ptr(link, Relaxed);
-                        link = head;
-                    }
-                }
-
-                // Deallocation must happen in a critical section otherwise those memory chunks may
-                // outlive their private collectors.
-                let link_len = Self::dealloc(link);
-                drop(lock_guard);
-
-                (*this_ptr.as_ptr())
-                    .private_bag_len
-                    .fetch_sub(link_len, Relaxed);
+                Self::rotate_private_bags(this_ptr);
             }
 
             if empty && (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0 {
@@ -492,6 +459,46 @@ impl Collector {
             } else {
                 (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
             }
+        }
+    }
+
+    /// Rotates private garbage bags.
+    fn rotate_private_bags(this_ptr: NonNull<Collector>) {
+        unsafe {
+            (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
+            let lock_guard = Defer::new((), |()| {
+                (*this_ptr.as_ptr()).private_bag_lock.release_lock();
+            });
+
+            let mut link: *mut Link = null_mut();
+            for garbage_bag in (*this_ptr.as_ptr()).private_bags.values_mut() {
+                let head = garbage_bag.rotate().0;
+                if link.is_null() {
+                    link = head;
+                    continue;
+                }
+                if !head.is_null() {
+                    let mut tail = head;
+                    loop {
+                        let next = (*tail).next_ptr(Relaxed);
+                        if next.is_null() {
+                            break;
+                        }
+                        tail = next;
+                    }
+                    (*tail).set_next_ptr(link, Relaxed);
+                    link = head;
+                }
+            }
+
+            // Deallocation must happen in a critical section otherwise those memory chunks may
+            // outlive their private collectors.
+            let link_len = Self::dealloc(link);
+            drop(lock_guard);
+
+            (*this_ptr.as_ptr())
+                .private_bag_len
+                .fetch_sub(link_len, Relaxed);
         }
     }
 
@@ -528,7 +535,7 @@ impl Collector {
                 let next_ptr = (*current_ptr).next;
                 if (collector_state & Self::INVALID) != 0
                     && ((*current_ptr).private_bag_len.load(Relaxed) == 0
-                        || Collector::try_rotate(current_ptr, known_epoch))
+                        || Collector::try_rotate_private_bags(current_ptr, known_epoch))
                 {
                     // The collector is obsolete.
                     let result = if prev_ptr.is_null() {
@@ -630,9 +637,9 @@ impl Collector {
         }
     }
 
-    /// Tries to rotate garbage bags.
+    /// Tries to rotate private garbage bags.
     #[inline]
-    fn try_rotate(current_ptr: *mut Collector, epoch: u8) -> bool {
+    fn try_rotate_private_bags(current_ptr: *mut Collector, epoch: u8) -> bool {
         unsafe {
             if u8::from((*current_ptr).announcement) == epoch {
                 return false;
@@ -644,7 +651,7 @@ impl Collector {
                     NonNull::new(current_ptr)
                 })
                 .is_some_and(|collector_ptr| {
-                    Collector::rotate(collector_ptr);
+                    Collector::rotate_bags(collector_ptr);
                     (*collector_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0
                 })
         }
