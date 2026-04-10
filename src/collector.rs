@@ -746,23 +746,19 @@ impl CollectorAnchor {
     ///
     /// Returns `false` if a new `Collector` was added to the chain or it found a `Collector` in a
     /// valid state.
-    fn try_cleanup(temp_collector: *mut Collector) -> bool {
+    fn try_cleanup(this_ptr: *mut Collector) -> bool {
         let lock_result = Collector::lock_chain();
         let Ok(collector_head) = lock_result else {
             return false;
         };
         let _guard = Defer::new((), |()| Collector::unlock_chain());
-        if collector_head != temp_collector {
-            // A new `Collector` was added to the chain.
-            return false;
-        }
 
         unsafe {
-            let mut current_ptr =
-                Link::cast::<Collector>((*collector_head).link.next_ptr(Acquire), 0);
+            let mut current_ptr = collector_head;
             while !current_ptr.is_null() {
-                if ((*current_ptr).state.load(Acquire) & Collector::INVALID) == 0
-                    || (*current_ptr).private_bag_len.load(Relaxed) != 0
+                if current_ptr != this_ptr
+                    && (((*current_ptr).state.load(Acquire) & Collector::INVALID) == 0
+                        || (*current_ptr).private_bag_len.load(Relaxed) != 0)
                 {
                     return false;
                 }
@@ -785,12 +781,15 @@ impl CollectorAnchor {
             );
 
             if result.is_ok() {
-                let mut current_ptr =
-                    Link::cast::<Collector>((*collector_head).link.next_ptr(Acquire), 0);
+                let mut current_ptr = collector_head;
                 while !current_ptr.is_null() {
                     let next_ptr =
                         Link::cast::<Collector>((*current_ptr).link.next_ptr(Acquire), 0);
-                    arena::release(current_ptr);
+                    if current_ptr != this_ptr {
+                        // Do not release the current `Collector` as it may collect more memory
+                        // chunks.
+                        arena::release(current_ptr);
+                    }
                     current_ptr = next_ptr;
                 }
                 true
@@ -807,28 +806,21 @@ impl Drop for CollectorAnchor {
         unsafe {
             LOCAL_COLLECTOR.with(|local_collector| {
                 let local_ptr = local_collector.get();
-                let this_ptr = *local_ptr;
-                if !this_ptr.is_null() {
-                    (*this_ptr).state.fetch_or(Collector::INVALID, Release);
+                if (*local_ptr).is_null() {
+                    return;
                 }
 
-                let Ok(temp_collector) = catch_unwind(Collector::alloc) else {
-                    mark_scan_enforced();
-                    return;
-                };
-                *local_ptr = temp_collector.as_ptr();
-                if Self::try_cleanup(temp_collector.as_ptr()) {
-                    if Collector::clear::<true>(temp_collector.as_ptr()) {
+                if Self::try_cleanup(*local_ptr) {
+                    if Collector::clear::<true>(*local_ptr) {
+                        let this_ptr = *local_ptr;
                         *local_ptr = null_mut();
-                        arena::release(temp_collector.as_ptr());
+                        arena::release(this_ptr);
                         return;
                     }
-                    Collector::push(temp_collector.as_ptr());
+                    Collector::push(*local_ptr);
                 }
 
-                (*temp_collector.as_ptr())
-                    .state
-                    .fetch_or(Collector::INVALID, Release);
+                (**local_ptr).state.fetch_or(Collector::INVALID, Release);
                 *local_ptr = null_mut();
                 mark_scan_enforced();
             });
