@@ -41,6 +41,8 @@ pub(super) struct Collector {
     private_bags: HashMap<*const SharedGarbageBag, GarbageBag, BuildHasherDefault<PointerHasher>>,
     /// Private garbage bag lock.
     private_bag_lock: Lock,
+    /// Pointer to the next [`Collector`].
+    next: *mut Collector,
     /// Either links to the next [`Collector`] if not obsolete, or links to the next garbage.
     link: Link,
 }
@@ -99,6 +101,7 @@ impl Collector {
             private_bag_len: AtomicUsize::new(0),
             private_bags: HashMap::with_hasher(BuildHasherDefault::new()),
             private_bag_lock: Lock::new(),
+            next: null_mut(),
             link: Link::new_unique(|ptr: *mut Link| {
                 arena::release(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
@@ -219,7 +222,6 @@ impl Collector {
             );
 
             if (*this_ptr.as_ptr()).num_readers == 1 {
-                (*this_ptr.as_ptr()).num_readers = 0;
                 if (*this_ptr.as_ptr()).next_epoch_update == 0 {
                     Collector::scan(this_ptr);
                     (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
@@ -231,6 +233,7 @@ impl Collector {
 
                 // `Release` is needed to prevent any previous load operations in this thread from
                 // passing through.
+                (*this_ptr.as_ptr()).num_readers = 0;
                 (*this_ptr.as_ptr()).state.store(
                     u8::from((*this_ptr.as_ptr()).announcement) | Self::INACTIVE,
                     Release,
@@ -313,9 +316,9 @@ impl Collector {
         unsafe {
             debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
 
-            let mut current_ptr = Tag::unset_tag(GLOBAL_ROOT.head.load(Acquire)).cast_mut();
+            let mut current_ptr = GLOBAL_ROOT.head();
             while !current_ptr.is_null() {
-                let next_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
+                let next_ptr = (*current_ptr).next;
                 (*current_ptr).private_bag_lock.lock_sync();
                 let lock_guard = Defer::new(current_ptr, |current_ptr| {
                     (*current_ptr).private_bag_lock.release_lock();
@@ -361,8 +364,8 @@ impl Collector {
     ///
     /// Returns `false` if the cleanup failed.
     #[inline]
-    pub(super) fn clear<const TRY_COMPLETE_CLEANUP: bool>(this_ptr: *mut Collector) -> bool {
-        if TRY_COMPLETE_CLEANUP && !Tag::unset_tag(GLOBAL_ROOT.head.load(Acquire)).is_null() {
+    pub(super) fn clear<const COMPLETE_CLEANUP: bool>(this_ptr: *mut Collector) -> bool {
+        if COMPLETE_CLEANUP && !GLOBAL_ROOT.head().is_null() {
             // Complete cleanup failed due to a newly spawned thread.
             return false;
         }
@@ -390,8 +393,7 @@ impl Collector {
 
                 std::sync::atomic::compiler_fence(Acquire);
 
-                if TRY_COMPLETE_CLEANUP && !Tag::unset_tag(GLOBAL_ROOT.head.load(Acquire)).is_null()
-                {
+                if COMPLETE_CLEANUP && !GLOBAL_ROOT.head().is_null() {
                     // A thread was spawned and the thread may hold a reference to a memory
                     // chunk in this `Collector`.
                     //
@@ -425,9 +427,7 @@ impl Collector {
         let mut current = GLOBAL_ROOT.head.load(Relaxed);
         loop {
             unsafe {
-                (*collector)
-                    .link
-                    .set_next_ptr(Tag::unset_tag(current).cast_mut().cast::<Link>(), Relaxed);
+                (*collector).next = Tag::unset_tag(current).cast_mut();
             }
 
             // It keeps the tag intact.
@@ -515,15 +515,14 @@ impl Collector {
             while !current_ptr.is_null() {
                 if this_ptr.as_ptr() == current_ptr {
                     prev_ptr = current_ptr;
-                    current_ptr =
-                        Link::cast::<Self>((*this_ptr.as_ptr()).link.next_ptr(Acquire), 0);
+                    current_ptr = (*this_ptr.as_ptr()).next;
                     continue;
                 }
 
                 // `Acquire` is needed in case the other thread is inactive so that this thread
                 // needs to reclaim memory for the thread.
                 let collector_state = (*current_ptr).state.load(Acquire);
-                let next_ptr = Link::cast::<Self>((*current_ptr).link.next_ptr(Acquire), 0);
+                let next_ptr = (*current_ptr).next;
                 if (collector_state & Self::INVALID) != 0
                     && ((*current_ptr).private_bag_len.load(Relaxed) == 0
                         || Collector::try_rotate(current_ptr, known_epoch))
@@ -548,9 +547,7 @@ impl Collector {
                             )
                             .is_ok()
                     } else {
-                        (*prev_ptr)
-                            .link
-                            .set_next_ptr(next_ptr.cast::<Link>(), Release);
+                        (*prev_ptr).next = next_ptr;
                         true
                     };
                     if result {
@@ -651,6 +648,13 @@ impl Collector {
     }
 }
 
+impl CollectorRoot {
+    /// Gets the [`Collector`] chain head.
+    #[inline]
+    fn head(&self) -> *mut Collector {
+        Tag::unset_tag(self.head.load(Acquire)).cast_mut()
+    }
+}
 impl Hasher for PointerHasher {
     #[inline]
     fn finish(&self) -> u64 {
@@ -762,9 +766,11 @@ impl CollectorAnchor {
                 {
                     return false;
                 }
-                current_ptr = Link::cast::<Collector>((*current_ptr).link.next_ptr(Acquire), 0);
+                current_ptr = (*current_ptr).next;
             }
 
+            // `fn purge` is always called with an active `Collector`, therefore `fn purge` is not
+            // affected.
             let result = GLOBAL_ROOT.head.fetch_update(
                 Release,
                 Relaxed,
@@ -783,8 +789,7 @@ impl CollectorAnchor {
             if result.is_ok() {
                 let mut current_ptr = collector_head;
                 while !current_ptr.is_null() {
-                    let next_ptr =
-                        Link::cast::<Collector>((*current_ptr).link.next_ptr(Acquire), 0);
+                    let next_ptr = (*current_ptr).next;
                     if current_ptr != this_ptr {
                         // Do not release the current `Collector` as it may collect more memory
                         // chunks.

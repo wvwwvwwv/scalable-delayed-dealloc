@@ -170,7 +170,7 @@ fn sendable() {
     let shared = Shared::new(A(AtomicUsize::new(14), 14, &DESTROYED));
     let owned = Owned::new(A(AtomicUsize::new(15), 15, &DESTROYED));
     let shared_clone = shared.clone();
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         assert_eq!(shared_clone.0.load(Relaxed), shared_clone.1);
         assert_eq!(owned.1, 15);
     });
@@ -183,7 +183,7 @@ fn accelerate() {
     let current_epoch = Guard::new().epoch();
     let target_epoch = current_epoch.next().next().next().next().next();
 
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         loop {
             let guard = Guard::new();
             if guard.epoch() == target_epoch {
@@ -209,7 +209,7 @@ fn shared_send() {
 
     let shared = Shared::new(A(AtomicUsize::new(14), 14, &DESTROYED));
     let shared_clone = shared.clone();
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         assert_eq!(shared_clone.0.load(Relaxed), 14);
         unsafe {
             assert!(!shared_clone.drop_in_place());
@@ -243,7 +243,7 @@ fn shared_nested() {
 fn shared_nested_thread() {
     static DESTROYED: AtomicBool = AtomicBool::new(false);
 
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         let nested_shared = Shared::new(Shared::new(A(AtomicUsize::new(10), 10, &DESTROYED)));
         assert!(!DESTROYED.load(Relaxed));
         drop(nested_shared);
@@ -380,7 +380,7 @@ fn atomic_shared_send() {
     let atomic_shared = AtomicShared::new(A(AtomicUsize::new(17), 17, &DESTROYED));
     assert!(!DESTROYED.load(Relaxed));
 
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         let guard = Guard::new();
         let ptr = atomic_shared.load(Relaxed, &guard);
         assert_eq!(ptr.as_ref().unwrap().0.load(Relaxed), 17);
@@ -448,7 +448,7 @@ fn reclaim_collector() {
     static DEALLOCATED: AtomicUsize = AtomicUsize::new(0);
 
     let num_threads = if cfg!(miri) { 33 } else { 257 };
-    let num_iter = 16;
+    let num_iter = if cfg!(miri) { 8 } else { 64 };
 
     for _ in 0..num_iter {
         thread::scope(|s| {
@@ -477,7 +477,7 @@ fn reclaim_collector_nested() {
     static DEALLOCATED: AtomicUsize = AtomicUsize::new(0);
 
     let num_threads = if cfg!(miri) { 4 } else { 16 };
-    let num_iter = if cfg!(miri) { 4 } else { 16 };
+    let num_iter = if cfg!(miri) { 4 } else { 64 };
 
     for _ in 0..num_iter {
         thread::scope(|s| {
@@ -566,7 +566,7 @@ fn private_collector() {
     let private_collector = Arc::new(PrivateCollector::default());
     let private_collector_clone = private_collector.clone();
 
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         let guard = Guard::new();
         unsafe {
             private_collector_clone.collect_owned(owned, &guard);
@@ -626,7 +626,7 @@ fn private_collector_nested() {
     let shared = Shared::new(R::new(&INST_CNT, 0, 0));
     let owned = Owned::new(R::new(&INST_CNT, 0, 0));
 
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         let guard = Guard::new();
         unsafe {
             private_collector_o.0.collect_owned(owned, &guard);
@@ -646,7 +646,7 @@ fn private_collector_nested() {
     }
     assert_eq!(INST_CNT.load(Relaxed), 2);
     drop(private_collector_s);
-    assert_eq!(INST_CNT.load(Relaxed), 0); // TODO! 1. assertion failure, 2. SIGSEGV.
+    assert_eq!(INST_CNT.load(Relaxed), 0);
 }
 
 #[test]
