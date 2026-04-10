@@ -350,10 +350,10 @@ impl Collector {
             unsafe {
                 let next_ptr = (*link).next_ptr(Relaxed);
                 let _result: Result<(), _> = catch_unwind(|| {
+                    // Silently ignore any errors.
                     let dealloc_fn = (*link).dealloc_fn();
                     dealloc_fn(link);
                 });
-                // Silently ignore the any errors.
                 link = next_ptr;
             }
         }
@@ -382,7 +382,6 @@ impl Collector {
                     (*this_ptr).private_bag_lock.release_lock();
                 });
                 let mut private_bags = take(&mut (*this_ptr).private_bags);
-                drop(lock_guard);
 
                 for garbage_bag in private_bags.values_mut() {
                     for link in garbage_bag.pop_all() {
@@ -390,6 +389,7 @@ impl Collector {
                         (*this_ptr).private_bag_len.fetch_sub(link_len, Relaxed);
                     }
                 }
+                drop(lock_guard);
 
                 std::sync::atomic::compiler_fence(Acquire);
 
@@ -476,9 +476,12 @@ impl Collector {
                         link = head;
                     }
                 }
+
+                // Deallocation must happen in a critical section otherwise those memory chunks may
+                // outlive their private collectors.
+                let link_len = Self::dealloc(link);
                 drop(lock_guard);
 
-                let link_len = Self::dealloc(link);
                 (*this_ptr.as_ptr())
                     .private_bag_len
                     .fetch_sub(link_len, Relaxed);

@@ -11,9 +11,10 @@ use super::{Guard, Owned, Shared};
 
 /// Private garbage collector to limit the lifetime of allocated memory chunks.
 ///
-/// When the [`PrivateCollector`] is dropped, it performs an aggressive reclamation; it purges all
-/// remaining memory chunks that it has collected in its lifetime without verifying if there are
-/// still active [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr).
+/// When the [`PrivateCollector`] is dropped, it performs an aggressive reclamation; it deallocates
+/// all remaining memory chunks that it has collected in its lifetime without ensuring that there
+/// are no active [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointing to any of the memory
+/// chunks.
 ///
 /// # Safety
 ///
@@ -60,7 +61,8 @@ impl PrivateCollector {
     /// [`Owned`].
     ///
     /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
-    /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads.
+    /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
+    /// shared among multiple threads.
     ///
     /// # Examples
     ///
@@ -99,7 +101,8 @@ impl PrivateCollector {
     /// [`Shared`].
     ///
     /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
-    /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads.
+    /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
+    /// shared among multiple threads.
     ///
     /// # Examples
     ///
