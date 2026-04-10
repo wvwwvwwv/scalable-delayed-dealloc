@@ -385,7 +385,12 @@ impl Collector {
 
     /// Clears all the retired memory chunks for dropping or recycling the [`Collector`].
     #[inline]
-    pub(super) fn clear(this_ptr: *mut Collector) {
+    pub(super) fn clear<const TRY_COMPLETE_CLEANUP: bool>(this_ptr: *mut Collector) -> bool {
+        if TRY_COMPLETE_CLEANUP && !Tag::unset_tag(GLOBAL_ROOT.head.load(Acquire)).is_null() {
+            // Complete cleanup failed due to a newly spawned thread.
+            return false;
+        }
+
         unsafe {
             while !(*this_ptr).bag.is_empty() || (*this_ptr).private_bag_len.load(Relaxed) != 0 {
                 let garbage_queues = (*this_ptr).bag.pop_all();
@@ -408,6 +413,13 @@ impl Collector {
                 }
 
                 std::sync::atomic::compiler_fence(Acquire);
+
+                if TRY_COMPLETE_CLEANUP && !Tag::unset_tag(GLOBAL_ROOT.head.load(Acquire)).is_null()
+                {
+                    // A thread was spawned and the thread may hold a reference to a memory
+                    // chunk in this `Collector`.
+                    return false;
+                }
             }
 
             let lock_guard = Defer::new(this_ptr, |this_ptr| {
@@ -417,6 +429,8 @@ impl Collector {
             (*this_ptr).private_bags.shrink_to_fit();
             drop(lock_guard);
         }
+
+        true
     }
 
     /// Allocates a new [`Collector`].
@@ -817,8 +831,9 @@ impl Drop for CollectorAnchor {
                     return;
                 };
                 *local_ptr = temp_collector.as_ptr();
-                if Self::try_cleanup(temp_collector.as_ptr()) {
-                    Collector::clear(temp_collector.as_ptr());
+                if Self::try_cleanup(temp_collector.as_ptr())
+                    && Collector::clear::<true>(temp_collector.as_ptr())
+                {
                     *local_ptr = null_mut();
                     arena::release(temp_collector.as_ptr());
                 } else {

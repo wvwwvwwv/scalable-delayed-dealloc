@@ -51,7 +51,7 @@ pub(super) fn acquire() -> *mut Collector {
 
 /// Releases a [`Collector`].
 pub(super) fn release(ptr: *mut Collector) {
-    Collector::clear(ptr);
+    Collector::clear::<false>(ptr);
     let slot = unsafe { (*ptr).slot() };
     if slot == u8::MAX {
         unsafe {

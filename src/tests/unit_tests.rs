@@ -551,7 +551,9 @@ fn spawn_in_drop() {
     let thread = thread::spawn(move || {
         let guard = Guard::new();
         let d = Shared::new(D);
+        let dd = Shared::new(Shared::new(D));
         drop(d);
+        drop(dd);
         drop(guard);
     });
     assert!(thread.join().is_ok());
