@@ -2,6 +2,7 @@
 
 4.8.0
 
+* Fix a data race in `ebr` when a thread is spawned in `drop`.
 * `PrivateCollector` enables forced bulk-reclamation of memory chunks: [`#6`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/6).
 * Add `{Owned, Shared}::{new_checked, new_with_checked}`.
 

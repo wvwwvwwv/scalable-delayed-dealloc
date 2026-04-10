@@ -4,7 +4,8 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Barrier};
-use std::thread;
+use std::thread::{self, sleep};
+use std::time::Duration;
 
 use crate::collector::Collector;
 use crate::link::Link;
@@ -525,6 +526,39 @@ fn reclaim_collector_nested() {
 }
 
 #[test]
+fn spawn_in_drop() {
+    struct D;
+    impl Drop for D {
+        fn drop(&mut self) {
+            let shared = Shared::new("HELLO?".to_owned());
+            let barrier = Arc::new(Barrier::new(2));
+            let shared_clone = shared.clone();
+            let barrier_clone = barrier.clone();
+            let thread = thread::spawn(move || {
+                let guard = Guard::new();
+                let ptr = shared_clone.get_guarded_ptr(&guard);
+                drop(shared_clone);
+                barrier_clone.wait();
+                sleep(Duration::from_millis(4));
+                assert_eq!(ptr.as_ref().map(String::as_str), Some("HELLO?"));
+            });
+            barrier.wait();
+            drop(shared);
+            drop(thread);
+        }
+    }
+
+    let thread = thread::spawn(move || {
+        let guard = Guard::new();
+        let d = Shared::new(D);
+        drop(d);
+        drop(guard);
+    });
+    assert!(thread.join().is_ok());
+    sleep(Duration::from_millis(16));
+}
+
+#[test]
 fn private_collector() {
     static INST_CNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -615,7 +649,7 @@ fn private_collector_nested() {
     Guard::new().accelerate();
     assert_eq!(INST_CNT.load(Relaxed), 2);
     drop(private_collector_s);
-    assert_eq!(INST_CNT.load(Relaxed), 0);
+    assert_eq!(INST_CNT.load(Relaxed), 0); // TODO! 1. assertion failure, 2. SIGSEGV.
 }
 
 #[test]
