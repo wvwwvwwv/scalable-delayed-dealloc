@@ -263,6 +263,34 @@ fn owned_nested_unchecked() {
 }
 
 #[test]
+fn dependent_load() {
+    let num_iter = if cfg!(miri) { 8 } else { 1024 * 1024 };
+    let owned = Arc::new(AtomicOwned::new(&"Hello"));
+    let shared = Arc::new(AtomicShared::new(&"Hi"));
+    let barrier = Arc::new(Barrier::new(2));
+    let owned_clone = owned.clone();
+    let shared_clone = shared.clone();
+    let barrier_clone = barrier.clone();
+    let thread = thread::spawn(move || {
+        barrier_clone.wait();
+        for _ in 0..num_iter {
+            owned_clone.swap((Some(Owned::new(&"Hello")), Tag::None), Relaxed);
+            shared_clone.swap((Some(Shared::new(&"Hi")), Tag::None), Relaxed);
+        }
+    });
+    barrier.wait();
+    for _ in 0..num_iter {
+        let guard = Guard::new();
+        // `Relaxed` is sufficient as dereferencing a pointer is a dependent load.
+        let s = owned.load(Relaxed, &guard).as_ref().unwrap();
+        assert_eq!(**s, "Hello");
+        let s = shared.load(Relaxed, &guard).as_ref().unwrap();
+        assert_eq!(**s, "Hi");
+    }
+    assert!(thread.join().is_ok());
+}
+
+#[test]
 fn atomic_shared() {
     static DESTROYED: AtomicBool = AtomicBool::new(false);
 
@@ -578,7 +606,6 @@ fn private_collector() {
     }
     assert!(thread.join().is_ok());
     Guard::new().accelerate();
-    assert_eq!(INST_CNT.load(Relaxed), 2);
     drop(private_collector);
     assert_eq!(INST_CNT.load(Relaxed), 0);
 }

@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::{self, Relaxed};
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicPtr;
 
-use super::ref_counted::RefCounted;
+use super::ref_counted::{RefCounted, safe_store_ordering};
 use super::{Guard, Owned, Ptr, Tag};
 
 /// [`AtomicOwned`] and [`Owned`] are smart pointers that exclusively own an instance of type `T`.
@@ -163,12 +163,17 @@ impl<T> AtomicOwned<T> {
     /// assert!(old.is_none());
     /// ```
     #[inline]
-    pub fn swap(&self, new: (Option<Owned<T>>, Tag), order: Ordering) -> (Option<Owned<T>>, Tag) {
+    pub fn swap(
+        &self,
+        new: (Option<Owned<T>>, Tag),
+        mut order: Ordering,
+    ) -> (Option<Owned<T>>, Tag) {
         let desired = Tag::update_tag(
             new.0.as_ref().map_or_else(null, Owned::underlying_ptr),
             new.1,
         )
         .cast_mut();
+        order = safe_store_ordering(order);
         let prev = self.ptr.swap(desired, order);
         let tag = Tag::into_tag(prev);
         let prev_ptr = Tag::unset_tag(prev).cast_mut();
@@ -273,7 +278,7 @@ impl<T> AtomicOwned<T> {
         &self,
         current: Ptr<'g, T>,
         new: (Option<Owned<T>>, Tag),
-        success: Ordering,
+        mut success: Ordering,
         failure: Ordering,
         _guard: &'g Guard,
     ) -> Result<OwnedPtrPair<'g, T>, OwnedPtrPair<'g, T>> {
@@ -282,6 +287,7 @@ impl<T> AtomicOwned<T> {
             new.1,
         )
         .cast_mut();
+        success = safe_store_ordering(success);
         match self.ptr.compare_exchange(
             current.underlying_ptr().cast_mut(),
             desired,
@@ -337,7 +343,7 @@ impl<T> AtomicOwned<T> {
         &self,
         current: Ptr<'g, T>,
         new: (Option<Owned<T>>, Tag),
-        success: Ordering,
+        mut success: Ordering,
         failure: Ordering,
         _guard: &'g Guard,
     ) -> Result<OwnedPtrPair<'g, T>, OwnedPtrPair<'g, T>> {
@@ -346,6 +352,7 @@ impl<T> AtomicOwned<T> {
             new.1,
         )
         .cast_mut();
+        success = safe_store_ordering(success);
         match self.ptr.compare_exchange_weak(
             current.underlying_ptr().cast_mut(),
             desired,

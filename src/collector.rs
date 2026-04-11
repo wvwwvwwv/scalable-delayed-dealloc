@@ -599,16 +599,23 @@ impl Collector {
             drop(guard);
 
             // Post-process invalid garbage collectors if they had non-empty private garbage bags.
+            let mut has_garbage = false;
             while !post_ptr.is_null() {
                 let state = (*post_ptr).state.load(Acquire);
-                if (state & Self::INVALID) != 0 && (*post_ptr).private_bag_len.load(Relaxed) != 0 {
-                    debug_assert_ne!(this_ptr.as_ptr(), post_ptr);
-                    Collector::rotate_private_bags(
-                        NonNull::new_unchecked(post_ptr),
-                        Some(next_epoch),
-                    );
+                if (state & Self::INVALID) != 0 {
+                    has_garbage = true;
+                    if (*post_ptr).private_bag_len.load(Relaxed) != 0 {
+                        debug_assert_ne!(this_ptr.as_ptr(), post_ptr);
+                        Collector::rotate_private_bags(
+                            NonNull::new_unchecked(post_ptr),
+                            Some(next_epoch),
+                        );
+                    }
                 }
                 post_ptr = (*post_ptr).next;
+            }
+            if has_garbage {
+                mark_scan_enforced();
             }
         }
     }

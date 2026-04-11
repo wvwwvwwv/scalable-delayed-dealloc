@@ -2,7 +2,7 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::mem::offset_of;
 use std::ops::Deref;
 use std::ptr::{NonNull, null};
-use std::sync::atomic::Ordering::{self, Relaxed};
+use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed, Release};
 
 use super::collector::Collector;
 use super::link::Link;
@@ -179,5 +179,15 @@ impl<T> Deref for RefCounted<T> {
     #[inline]
     fn deref(&self) -> &Self::Target {
         &self.instance
+    }
+}
+
+/// Returns a safe memory [`Ordering`] for storing a [`RefCounted`].
+#[inline]
+pub(super) const fn safe_store_ordering(mo: Ordering) -> Ordering {
+    match mo {
+        Relaxed => Release,
+        Acquire => AcqRel,
+        _ => mo,
     }
 }

@@ -2,10 +2,11 @@
 
 4.8.0
 
-* Remove `suspend`; the function is unsound since this allows instances of `!Send` types to move to another thread.
-* `PrivateCollector` enables forced bulk-reclamation of memory chunks: [`#6`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/6).
+* API update: `PrivateCollector` enables forced bulk-reclamation of memory chunks: [`#6`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/6).
+* API update: add `{Owned, Shared}::{new_checked, new_with_checked}`.
+* API update: remove `suspend`; the function is unsound since this allows instances of `!Send` types to move to another thread.
+* Fix a data race when storing `Owned` or `Shared` with `Relaxed`: [`#12`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/12).
 * Fix a data race in `ebr` when a thread is spawned in `drop`.
-* Add `{Owned, Shared}::{new_checked, new_with_checked}`.
 
 4.7.6
 
