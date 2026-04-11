@@ -43,11 +43,11 @@ pub(super) struct Collector {
     private_bag_lock: Lock,
     /// Pointer to the next [`Collector`].
     next: *mut Collector,
-    /// Either links to the next [`Collector`] if not obsolete, or links to the next garbage.
+    /// Link to the next memory chunk.
     link: Link,
 }
 
-/// The global epoch value and the head of the linked list of [`Collector`] instances.[]
+/// The global epoch value and the head of the linked list of [`Collector`] instances.
 #[derive(Default)]
 pub(super) struct CollectorRoot {
     /// Global epoch.
@@ -407,6 +407,7 @@ impl Collector {
             let lock_guard = Defer::new(this_ptr, |this_ptr| {
                 (*this_ptr).private_bag_lock.release_lock();
             });
+            debug_assert!((*this_ptr).private_bags.iter().all(|(_, b)| b.is_empty()));
             (*this_ptr).private_bags.clear();
             (*this_ptr).private_bags.shrink_to_fit();
             drop(lock_guard);
@@ -430,7 +431,7 @@ impl Collector {
                 (*collector).next = Tag::unset_tag(current).cast_mut();
             }
 
-            // It keeps the tag intact.
+            // Keep the tag.
             let tag = Tag::into_tag(current);
             let new = Tag::update_tag(collector, tag).cast_mut();
             if let Err(actual) = GLOBAL_ROOT
@@ -599,11 +600,11 @@ impl Collector {
             drop(guard);
 
             // Post-process invalid garbage collectors if they had non-empty private garbage bags.
-            let mut has_garbage = false;
+            let mut mark = false;
             while !post_ptr.is_null() {
                 let state = (*post_ptr).state.load(Acquire);
                 if (state & Self::INVALID) != 0 {
-                    has_garbage = true;
+                    mark = true;
                     if (*post_ptr).private_bag_len.load(Relaxed) != 0 {
                         debug_assert_ne!(this_ptr.as_ptr(), post_ptr);
                         Collector::rotate_private_bags(
@@ -614,13 +615,14 @@ impl Collector {
                 }
                 post_ptr = (*post_ptr).next;
             }
-            if has_garbage {
+            if mark {
                 mark_scan_enforced();
             }
         }
     }
 
     /// Locks the chain.
+    #[inline]
     fn lock_chain() -> Result<*mut Collector, *mut Collector> {
         GLOBAL_ROOT
             .head
@@ -641,6 +643,7 @@ impl Collector {
     }
 
     /// Unlocks the chain.
+    #[inline]
     fn unlock_chain() {
         loop {
             let result = GLOBAL_ROOT.head.fetch_update(

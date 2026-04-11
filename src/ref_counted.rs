@@ -189,7 +189,7 @@ pub(super) const fn safe_load_ordering(mo: Ordering) -> Ordering {
         any(target_arch = "arm", target_arch = "aarch64"),
         not(any(miri, feature = "loom")),
     )) {
-        // The condition was copied from `crossbeam_utils`:
+        // The condition was copied from `crossbeam-utils`:
         // https://github.com/crossbeam-rs/crossbeam-utils/blob/master/src/atomic/consume.rs#L28
         mo
     } else {

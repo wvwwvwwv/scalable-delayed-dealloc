@@ -16,8 +16,8 @@ The delayed deallocation algorithm is based on a variant of epoch-based reclamat
 ## Examples
 
 * `AtomicOwned` and `Owned` for managed instances.
-* `AtomicShared` and `Shared` for reference counted instances.
-* `AtomicRaw` and `Owned` for manual pointer operations.
+* `AtomicShared` and `Shared` for reference counted instances: slower than `AtomicOwned`.
+* `AtomicRaw` and `Owned` for manual pointer operations: faster than `AtomicOwned`.
 
 ```rust
 use sdd::{AtomicOwned, AtomicRaw, AtomicShared, Guard, Owned, PrivateCollector, Ptr, RawPtr, Shared, Tag};
@@ -117,12 +117,12 @@ let owned = Owned::new(37);
 let shared = Shared::new(43);
 
 unsafe {
-    let guard = Guard::new();
-    private_collector.collect_owned(owned, &guard);
-    assert!(private_collector.collect_shared(shared, &guard));
+    // `37` and `43` cannot outlive `private_collector`.
+    private_collector.collect_owned(owned, &Guard::new());
+    assert!(private_collector.collect_shared(shared, &Guard::new()));
 }
 
-// `37` and `43` cannot outlive `private_collector`.
+// Dropping `private_collector` deallocates both `37` and `43`.
 drop(private_collector);
 ```
 
