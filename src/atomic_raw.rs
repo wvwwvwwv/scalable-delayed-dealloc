@@ -16,6 +16,11 @@ use super::{Guard, RawPtr, Tag};
 /// [`AtomicRaw`] does not own the pointed-to instance, and the user needs to convert the pointer
 /// into an [`Owned`](super::Owned) through [`Owned::from_raw`](super::Owned::from_raw) in order to
 /// reclaim the memory.
+///
+/// Additionally, memory ordering is not automatically enforced: for example,
+/// [`swap`](AtomicRaw::swap) allows relaxed operations, while [`AtomicOwned`](super::AtomicOwned)
+/// and [`AtomicShared`](super::AtomicShared) implicitly upgrade [`Relaxed`](Ordering::Relaxed) to
+/// [`Release`](Ordering::Release).
 #[derive(Debug)]
 pub struct AtomicRaw<T> {
     ptr: AtomicPtr<RefCounted<T>>,
