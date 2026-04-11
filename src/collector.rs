@@ -451,7 +451,7 @@ impl Collector {
             Self::dealloc(link);
 
             if (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) != 0 {
-                Self::rotate_private_bags(this_ptr);
+                Self::rotate_private_bags(this_ptr, None);
             }
 
             if empty && (*this_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0 {
@@ -463,12 +463,19 @@ impl Collector {
     }
 
     /// Rotates private garbage bags.
-    fn rotate_private_bags(this_ptr: NonNull<Collector>) {
+    fn rotate_private_bags(this_ptr: NonNull<Collector>, epoch: Option<Epoch>) {
         unsafe {
             (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
             let lock_guard = Defer::new((), |()| {
                 (*this_ptr.as_ptr()).private_bag_lock.release_lock();
             });
+
+            if let Some(epoch) = epoch {
+                if (*this_ptr.as_ptr()).announcement == epoch {
+                    return;
+                }
+                (*this_ptr.as_ptr()).announcement = epoch;
+            }
 
             let mut link: *mut Link = null_mut();
             for garbage_bag in (*this_ptr.as_ptr()).private_bags.values_mut() {
@@ -518,9 +525,10 @@ impl Collector {
             let Ok(mut current_ptr) = lock_result else {
                 return;
             };
-            let _guard = Defer::new((), |()| Self::unlock_chain());
+            let guard = Defer::new((), |()| Self::unlock_chain());
 
             let known_epoch = (*this_ptr.as_ptr()).state.load(Relaxed);
+            let mut post_ptr: *mut Collector = null_mut();
             let mut prev_ptr: *mut Collector = null_mut();
             while !current_ptr.is_null() {
                 if this_ptr.as_ptr() == current_ptr {
@@ -531,48 +539,48 @@ impl Collector {
 
                 // `Acquire` is needed in case the other thread is inactive so that this thread
                 // needs to reclaim memory for the thread.
-                let collector_state = (*current_ptr).state.load(Acquire);
+                let state = (*current_ptr).state.load(Acquire);
                 let next_ptr = (*current_ptr).next;
-                if (collector_state & Self::INVALID) != 0
-                    && ((*current_ptr).private_bag_len.load(Relaxed) == 0
-                        || Collector::try_rotate_private_bags(current_ptr, known_epoch))
-                {
-                    // The collector is obsolete.
-                    let result = if prev_ptr.is_null() {
-                        GLOBAL_ROOT
-                            .head
-                            .fetch_update(
-                                Release,
-                                Acquire,
-                                #[inline]
-                                |p| {
-                                    let tag = Tag::into_tag(p);
-                                    debug_assert!(tag == Tag::First || tag == Tag::Both);
-                                    if ptr::eq(Tag::unset_tag(p), current_ptr) {
-                                        Some(Tag::update_tag(next_ptr, tag).cast_mut())
-                                    } else {
-                                        None
-                                    }
-                                },
-                            )
-                            .is_ok()
-                    } else {
-                        (*prev_ptr).next = next_ptr;
-                        true
-                    };
-                    if result {
-                        Self::collect(
-                            this_ptr,
-                            current_ptr
-                                .cast::<Link>()
-                                .map_addr(|addr| addr + offset_of!(Self, link)),
-                            null(),
-                        );
-                        current_ptr = next_ptr;
-                        continue;
+                if (state & Self::INVALID) != 0 {
+                    if (*current_ptr).private_bag_len.load(Relaxed) == 0 {
+                        // The collector is obsolete.
+                        let result = if prev_ptr.is_null() {
+                            GLOBAL_ROOT
+                                .head
+                                .fetch_update(
+                                    Release,
+                                    Acquire,
+                                    #[inline]
+                                    |p| {
+                                        let tag = Tag::into_tag(p);
+                                        debug_assert!(tag == Tag::First || tag == Tag::Both);
+                                        if ptr::eq(Tag::unset_tag(p), current_ptr) {
+                                            Some(Tag::update_tag(next_ptr, tag).cast_mut())
+                                        } else {
+                                            None
+                                        }
+                                    },
+                                )
+                                .is_ok()
+                        } else {
+                            (*prev_ptr).next = next_ptr;
+                            true
+                        };
+                        if result {
+                            Self::collect(
+                                this_ptr,
+                                current_ptr
+                                    .cast::<Link>()
+                                    .map_addr(|addr| addr + offset_of!(Self, link)),
+                                null(),
+                            );
+                            current_ptr = next_ptr;
+                            continue;
+                        }
+                    } else if post_ptr.is_null() {
+                        post_ptr = current_ptr;
                     }
-                } else if (collector_state & Self::INACTIVE) == 0 && collector_state != known_epoch
-                {
+                } else if (state & Self::INACTIVE) == 0 && state != known_epoch {
                     // Not ready for an epoch update.
                     return;
                 }
@@ -586,9 +594,22 @@ impl Collector {
             // after/before a `Guard`, enabling the event of the retirement of the memory region is
             // also globally ordered with epoch updates.
             fence(SeqCst);
-            GLOBAL_ROOT
-                .epoch
-                .store(Epoch::from_u8(known_epoch).next().into(), Relaxed);
+            let next_epoch = Epoch::from_u8(known_epoch).next();
+            GLOBAL_ROOT.epoch.store(next_epoch.into(), Relaxed);
+            drop(guard);
+
+            // Post-process invalid garbage collectors if they had non-empty private garbage bags.
+            while !post_ptr.is_null() {
+                let state = (*post_ptr).state.load(Acquire);
+                if (state & Self::INVALID) != 0 && (*post_ptr).private_bag_len.load(Relaxed) != 0 {
+                    debug_assert_ne!(this_ptr.as_ptr(), post_ptr);
+                    Collector::rotate_private_bags(
+                        NonNull::new_unchecked(post_ptr),
+                        Some(next_epoch),
+                    );
+                }
+                post_ptr = (*post_ptr).next;
+            }
         }
     }
 
@@ -634,26 +655,6 @@ impl Collector {
             if result.is_ok() {
                 break;
             }
-        }
-    }
-
-    /// Tries to rotate private garbage bags.
-    #[inline]
-    fn try_rotate_private_bags(current_ptr: *mut Collector, epoch: u8) -> bool {
-        unsafe {
-            if u8::from((*current_ptr).announcement) == epoch {
-                return false;
-            }
-            Epoch::try_from(epoch)
-                .ok()
-                .and_then(|epoch| {
-                    (*current_ptr).announcement = epoch;
-                    NonNull::new(current_ptr)
-                })
-                .is_some_and(|collector_ptr| {
-                    Collector::rotate_bags(collector_ptr);
-                    (*collector_ptr.as_ptr()).private_bag_len.load(Relaxed) == 0
-                })
         }
     }
 }

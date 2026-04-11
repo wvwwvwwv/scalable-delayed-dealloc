@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use std::thread::{self, ThreadId};
 
-use sdd::{Guard, Shared};
+use sdd::{Guard, Owned, PrivateCollector, Shared};
 
 use crate::SERIALIZER;
 
@@ -122,12 +122,25 @@ fn run_test<F: FnOnce(usize)>(f: F, repeat: usize) {
 fn ebr(repeat: usize) {
     for _ in 0..repeat {
         let _result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
-            // `sdd` implementation is not ready for this: may lead to a memory leak if the
-            // collector is not ready when the shared pointer is dropped.
             Guard::new().accelerate();
             let r = Shared::new(R::new(&INST_CNT, false));
             assert_ne!(INST_CNT.load(Relaxed), 0);
             drop(r);
+        });
+    }
+}
+
+fn private_collector(repeat: usize) {
+    for _ in 0..repeat {
+        let _result: Result<(), Box<dyn Any + Send>> = test_oom(|| {
+            let private_collector = PrivateCollector::new();
+            let r = Owned::new(R::new(&INST_CNT, false));
+            unsafe {
+                private_collector.collect_owned(r, &Guard::new());
+            }
+            assert_ne!(INST_CNT.load(Relaxed), 0);
+            drop(private_collector);
+            assert_eq!(INST_CNT.load(Relaxed), 0);
         });
     }
 }
@@ -138,4 +151,5 @@ fn oom_ebr() {
     let _guard = SERIALIZER.lock().unwrap();
     let repeat = 256;
     run_test(ebr, repeat);
+    run_test(private_collector, repeat);
 }
