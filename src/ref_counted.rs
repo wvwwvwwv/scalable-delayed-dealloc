@@ -192,7 +192,7 @@ pub(super) const fn safe_load_ordering(mo: Ordering) -> Ordering {
             _ => mo,
         }
     } else {
-        // Dependent loads are never be reordered in all the supported platforms.
+        // Dependent loads are never reordered in all the supported platforms.
         mo
     }
 }

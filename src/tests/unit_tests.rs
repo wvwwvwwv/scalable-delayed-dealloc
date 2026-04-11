@@ -281,7 +281,6 @@ fn dependent_load() {
     barrier.wait();
     for _ in 0..num_iter {
         let guard = Guard::new();
-        // `Relaxed` is sufficient as dereferencing a pointer is a dependent load.
         let s = owned.load(Relaxed, &guard).as_ref().unwrap();
         assert_eq!(**s, "Hello");
         let s = shared.load(Relaxed, &guard).as_ref().unwrap();
