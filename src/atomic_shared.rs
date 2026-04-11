@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::{self, Acquire, Relaxed};
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicPtr;
 
-use super::ref_counted::{RefCounted, safe_store_ordering};
+use super::ref_counted::{RefCounted, safe_load_ordering, safe_store_ordering};
 use super::{Guard, Ptr, Shared, Tag};
 
 /// [`AtomicShared`] and [`Shared`] are smart pointers that retain shared ownership of an instance
@@ -139,7 +139,7 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn load<'g>(&self, order: Ordering, _guard: &'g Guard) -> Ptr<'g, T> {
-        Ptr::from(self.ptr.load(order))
+        Ptr::from(self.ptr.load(safe_load_ordering(order)))
     }
 
     /// Stores the given value into the [`AtomicShared`] and returns the original value.
@@ -174,7 +174,7 @@ impl<T> AtomicShared<T> {
             new.1,
         )
         .cast_mut();
-        order = safe_store_ordering(order);
+        order = safe_load_ordering(safe_store_ordering(order));
         let prev = self.ptr.swap(desired, order);
         let tag = Tag::into_tag(prev);
         let prev_ptr = Tag::unset_tag(prev).cast_mut();
@@ -292,7 +292,7 @@ impl<T> AtomicShared<T> {
             new.1,
         )
         .cast_mut();
-        success = safe_store_ordering(success);
+        success = safe_load_ordering(safe_store_ordering(success));
         match self.ptr.compare_exchange(
             current.underlying_ptr().cast_mut(),
             desired,
@@ -357,7 +357,7 @@ impl<T> AtomicShared<T> {
             new.1,
         )
         .cast_mut();
-        success = safe_store_ordering(success);
+        success = safe_load_ordering(safe_store_ordering(success));
         match self.ptr.compare_exchange_weak(
             current.underlying_ptr().cast_mut(),
             desired,
@@ -422,7 +422,7 @@ impl<T> AtomicShared<T> {
             if unsafe { (*ptr).try_add_ref(Acquire) } {
                 return NonNull::new(ptr.cast_mut()).map(Shared::from);
             }
-            ptr = Tag::unset_tag(self.ptr.load(order));
+            ptr = Tag::unset_tag(self.ptr.load(safe_load_ordering(order)));
         }
         None
     }
@@ -445,7 +445,7 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn into_shared(self, order: Ordering) -> Option<Shared<T>> {
-        let ptr = self.ptr.swap(null_mut(), order);
+        let ptr = self.ptr.swap(null_mut(), safe_load_ordering(order));
         if let Some(underlying_ptr) = NonNull::new(Tag::unset_tag(ptr).cast_mut()) {
             return Some(Shared::from(underlying_ptr));
         }

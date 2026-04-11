@@ -182,6 +182,21 @@ impl<T> Deref for RefCounted<T> {
     }
 }
 
+/// Returns a safe memory [`Ordering`] for loading a [`RefCounted`].
+#[inline]
+pub(super) const fn safe_load_ordering(mo: Ordering) -> Ordering {
+    if cfg!(miri) {
+        match mo {
+            Relaxed => Acquire,
+            Release => AcqRel,
+            _ => mo,
+        }
+    } else {
+        // Dependent loads are never be reordered in all the supported platforms.
+        mo
+    }
+}
+
 /// Returns a safe memory [`Ordering`] for storing a [`RefCounted`].
 #[inline]
 pub(super) const fn safe_store_ordering(mo: Ordering) -> Ordering {
