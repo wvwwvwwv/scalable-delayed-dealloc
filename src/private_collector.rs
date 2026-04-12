@@ -233,6 +233,7 @@ impl Drop for PrivateCollector {
             let link = unsafe { (*shared_garbage_bag).0.swap(null_mut(), Acquire) };
             Collector::dealloc(link);
             unsafe {
+                shared_garbage_bag.drop_in_place();
                 dealloc(
                     shared_garbage_bag.cast::<u8>(),
                     Layout::new::<SharedGarbageBag>(),

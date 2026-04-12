@@ -29,6 +29,7 @@ pub(super) fn acquire() -> *mut Collector {
                         Ok(_) => ptr = new_ptr,
                         Err(actual_ptr) => {
                             ptr = actual_ptr;
+                            new_ptr.drop_in_place();
                             dealloc(new_ptr.cast::<u8>(), Layout::new::<CollectorArena>());
                         }
                     }
@@ -66,6 +67,7 @@ pub(super) fn release(ptr: *mut Collector) {
             let ptr = GLOBAL_COLLECTOR_ARENA.1[slot as usize].swap(null_mut(), AcqRel);
             arena_slot.reset();
             unsafe {
+                ptr.drop_in_place();
                 dealloc(ptr.cast::<u8>(), Layout::new::<CollectorArena>());
             }
         }
