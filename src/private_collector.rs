@@ -66,7 +66,9 @@ impl PrivateCollector {
     ///
     /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
     /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
-    /// shared among multiple threads.
+    /// shared among multiple threads. The [`Send`] constraint is intentionally not enforced at
+    /// compile time to allow for more flexibility.
+    ///
     ///
     /// # Examples
     ///
@@ -98,7 +100,8 @@ impl PrivateCollector {
     ///
     /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
     /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
-    /// shared among multiple threads.
+    /// shared among multiple threads. The [`Send`] constraint is intentionally not enforced at
+    /// compile time to allow for more flexibility.
     ///
     /// # Examples
     ///
@@ -148,6 +151,9 @@ impl PrivateCollector {
             let allocated =
                 unsafe { alloc(Layout::new::<SharedGarbageBag>()).cast::<SharedGarbageBag>() };
             assert!(!allocated.is_null(), "Memory allocation failed");
+            unsafe {
+                allocated.write(SharedGarbageBag(AtomicPtr::new(null_mut())));
+            }
             match self
                 .shared_garbage_bag
                 .compare_exchange(null_mut(), allocated, AcqRel, Acquire)

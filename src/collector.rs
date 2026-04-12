@@ -771,7 +771,7 @@ impl CollectorAnchor {
     ///
     /// Returns `false` if a new `Collector` was added to the chain or it found a `Collector` in a
     /// valid state.
-    fn try_cleanup(this_ptr: *mut Collector) -> bool {
+    fn cleanup_chain(this_ptr: *mut Collector) -> bool {
         let lock_result = Collector::lock_chain();
         let Ok(collector_head) = lock_result else {
             return false;
@@ -836,7 +836,7 @@ impl Drop for CollectorAnchor {
                     return;
                 }
 
-                if Self::try_cleanup(*local_ptr) {
+                if Self::cleanup_chain(*local_ptr) {
                     if Collector::clear::<true>(*local_ptr) {
                         let this_ptr = *local_ptr;
                         *local_ptr = null_mut();
