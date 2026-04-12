@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.1
+
+* Fix `loom` issues with the `scc` crate.
+
 4.8.0
 
 * API update: `PrivateCollector` enables forced bulk-reclamation of memory chunks: [`#6`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/6).

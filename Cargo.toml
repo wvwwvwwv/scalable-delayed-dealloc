@@ -2,7 +2,7 @@
 name = "sdd"
 description = "Scalable lock-free delayed memory reclaimer"
 documentation = "https://docs.rs/sdd"
-version = "4.8.0"
+version = "4.8.1"
 authors = ["wvwwvwwv <wvwwvwwv@proton.me>"]
 edition = "2024"
 rust-version = "1.85.0"
@@ -18,6 +18,9 @@ members = [".", "examples", "extended_tests"]
 [dependencies]
 saa = "5.5"
 loom = { version = "0.7", optional = true }
+
+[features]
+loom = ["dep:loom", "saa/loom"]
 
 [dev-dependencies]
 criterion = "0.8"

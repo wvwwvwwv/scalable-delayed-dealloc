@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::fence;
+#[cfg(not(feature = "loom"))]
 use saa::Lock;
 
 use super::arena;
@@ -77,6 +78,10 @@ struct GarbageBag {
 
 /// [`CollectorAnchor`] helps allocate and cleanup the thread-local [`Collector`].
 struct CollectorAnchor;
+
+/// Special lock implemenation for `loom`.
+#[cfg(feature = "loom")]
+struct Lock(AtomicU8);
 
 impl Collector {
     /// The number of quiescent states before an epoch update is triggered.
@@ -851,6 +856,23 @@ impl Drop for CollectorAnchor {
                 mark_scan_enforced();
             });
         }
+    }
+}
+
+#[cfg(feature = "loom")]
+impl Lock {
+    const fn new() -> Self {
+        Self(AtomicU8::new(0))
+    }
+
+    fn lock_sync(&self) -> bool {
+        while self.0.compare_exchange(0, 1, Acquire, Acquire).is_err() {}
+        true
+    }
+
+    fn release_lock(&self) -> bool {
+        self.0.store(0, Release);
+        true
     }
 }
 
