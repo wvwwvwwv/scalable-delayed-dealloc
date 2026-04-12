@@ -147,6 +147,11 @@ impl PrivateCollector {
     #[inline(never)]
     fn alloc(&self) -> *const SharedGarbageBag {
         let Ok(allocated) = catch_unwind(|| {
+            let shared_garbage_bag = self.shared_garbage_bag.load(Acquire);
+            if !shared_garbage_bag.is_null() {
+                return shared_garbage_bag;
+            }
+
             #[allow(clippy::cast_ptr_alignment)]
             let allocated =
                 unsafe { alloc(Layout::new::<SharedGarbageBag>()).cast::<SharedGarbageBag>() };
@@ -154,6 +159,7 @@ impl PrivateCollector {
             unsafe {
                 allocated.write(SharedGarbageBag(AtomicPtr::new(null_mut())));
             }
+
             match self
                 .shared_garbage_bag
                 .compare_exchange(null_mut(), allocated, AcqRel, Acquire)
