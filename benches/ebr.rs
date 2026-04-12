@@ -3,7 +3,7 @@ use std::time::Duration;
 use std::{thread, time::Instant};
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use sdd::{Guard, Owned, Shared};
+use sdd::{Guard, Owned, PrivateCollector, Shared};
 
 fn guard_accelerate(c: &mut Criterion) {
     let _guard = Guard::new();
@@ -70,6 +70,31 @@ fn shared_allocate(c: &mut Criterion) {
     }
 }
 
+fn private_collector_push(c: &mut Criterion) {
+    let private_collector = PrivateCollector::new();
+    unsafe {
+        private_collector.collect_owned(Owned::new(()), &Guard::new());
+    }
+    c.bench_function("PrivateCollector: push", |b| {
+        b.iter_custom(|n| {
+            let mut owned_vec = Vec::with_capacity(n as usize);
+            for _ in 0..n {
+                owned_vec.push(Owned::new(()));
+            }
+            let guard = Guard::new();
+            let start = Instant::now();
+            for owned in owned_vec {
+                unsafe {
+                    private_collector.collect_owned(owned, &guard);
+                }
+            }
+            let elapsed = start.elapsed();
+            guard.accelerate();
+            elapsed
+        })
+    });
+}
+
 fn test_traverse(n: usize, iter: u64) -> Duration {
     let barrier = Arc::new(Barrier::new(n + 1));
     let mut threads = Vec::with_capacity(n);
@@ -113,6 +138,7 @@ criterion_group!(
     guard_traversal_8,
     guard_traversal_64,
     owned_allocate,
+    private_collector_push,
     shared_allocate,
 );
 criterion_main!(ebr);
