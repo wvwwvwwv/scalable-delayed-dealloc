@@ -213,6 +213,10 @@ impl PrivateCollector {
             })
             .is_ok();
         debug_assert!(result);
+
+        // Call `alloc` again in case a `SharedGarbageBag` was allocated right before pushing the
+        // pointer into the backup bag.
+        self.alloc();
     }
 }
 

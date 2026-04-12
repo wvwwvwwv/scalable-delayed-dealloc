@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.2
+
+* More robust OOM handling.
+
 4.8.1
 
 * Fix `loom` issues with the `scc` crate.
