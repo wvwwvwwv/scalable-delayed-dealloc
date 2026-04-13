@@ -114,7 +114,7 @@ impl<T> Shared<T> {
     ///
     /// # Safety
     ///
-    /// `T::drop` can be run after the last strong reference is dropped, therefore it is safe only
+    /// `T::drop` can be run after the last strong reference is dropped, therefore, it is safe only
     /// if `T::drop` does not access short-lived data or [`needs_drop`] is `false` for `T`.
     /// Otherwise, the instance must be manually dropped by invoking [`Self::drop_in_place`] within
     /// the lifetime of `T`.

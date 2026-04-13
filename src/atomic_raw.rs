@@ -258,7 +258,7 @@ impl<T> AtomicRaw<T> {
     ///
     /// # Errors
     ///
-    /// Returns the previous [`RawPtr`] if the supplied [`RawPtr`] did not equal to `current`.
+    /// Returns the previous [`RawPtr`] if the supplied [`RawPtr`] did not equal `current`.
     ///
     /// # Examples
     ///

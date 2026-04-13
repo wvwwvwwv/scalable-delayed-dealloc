@@ -7,8 +7,8 @@ use super::{Ptr, Tag};
 
 /// [`RawPtr`] is a raw pointer where the lifetime of the pointed-to instance is not managed.
 ///
-/// [`RawPtr`] cannot dereference the pointed-to instance unless it is converted into [`Ptr`]
-/// through [`RawPtr::into_ptr`].
+/// [`RawPtr`] cannot be used to dereference the pointed-to instance unless it is converted into
+/// [`Ptr`] through [`RawPtr::into_ptr`].
 #[derive(Debug)]
 pub struct RawPtr<'g, T> {
     ptr: *const RefCounted<T>,
@@ -66,7 +66,7 @@ impl<'g, T> RawPtr<'g, T> {
         Tag::into_tag(self.ptr)
     }
 
-    /// Sets a [`Tag`], overwriting its existing [`Tag`].
+    /// Sets a [`Tag`], overwriting the existing [`Tag`].
     ///
     /// Returns the previous tag value.
     ///

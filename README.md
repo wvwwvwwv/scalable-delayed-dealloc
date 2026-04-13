@@ -16,7 +16,7 @@ The delayed deallocation algorithm is based on a variant of epoch-based reclamat
 ## Examples
 
 * `AtomicOwned` and `Owned` for managed instances.
-* `AtomicShared` and `Shared` for reference counted instances: slower than `AtomicOwned`.
+* `AtomicShared` and `Shared` for reference-counted instances: slower than `AtomicOwned`.
 * `AtomicRaw` and `Owned` for manual pointer operations: faster than `AtomicOwned`.
 
 ```rust
@@ -96,7 +96,7 @@ assert_eq!(*ptr.as_ref().unwrap(), 19);
 // `7` can also be accessed through `atomic_raw`.
 let raw_ptr = atomic_raw.load(Relaxed, &guard);
 
-// Using an `RawPtr` requires an `unsafe` block.
+// Using a `RawPtr` requires an `unsafe` block.
 assert_eq!(unsafe { *raw_ptr.into_ptr().as_ref().unwrap() }, 7);
 
 // `RawPtr` can be converted into `Owned`.
@@ -179,7 +179,7 @@ assert!(head.next_ptr(Relaxed, &guard).is_null());
 
 ### `Bag`
 
-[`Bag`](#bag) is a concurrent lock-free unordered container. [`Bag`](#bag) is completely opaque, disallowing access to contained instances until they are popped. [`Bag`](#bag) is especially efficient if the number of contained instances can be maintained under `ARRAY_LEN (default: usize::BITS / 2)`
+[`Bag`](#bag) is a concurrent lock-free unordered container. [`Bag`](#bag) is completely opaque, disallowing access to contained instances until they are popped. [`Bag`](#bag) is especially efficient if the number of contained instances can be maintained under `ARRAY_LEN (default: usize::BITS / 2)`.
 
 ```rust
 use sdd::Bag;
