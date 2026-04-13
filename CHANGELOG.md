@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.3
+
+* Minor doc updates.
+
 4.8.2
 
 * More robust OOM handling.

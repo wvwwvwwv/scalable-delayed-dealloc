@@ -67,7 +67,7 @@ impl PrivateCollector {
     /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
     /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
     /// shared among multiple threads. The [`Send`] constraint is intentionally not enforced at
-    /// compile time to allow for more flexibility.
+    /// compile time for more flexibility.
     ///
     ///
     /// # Examples
@@ -101,7 +101,7 @@ impl PrivateCollector {
     /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
     /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
     /// shared among multiple threads. The [`Send`] constraint is intentionally not enforced at
-    /// compile time to allow for more flexibility.
+    /// compile time for more flexibility.
     ///
     /// # Examples
     ///
