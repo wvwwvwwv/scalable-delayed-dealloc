@@ -188,13 +188,52 @@ impl<T> AtomicRaw<T> {
     /// use sdd::{AtomicRaw, Tag};
     /// use std::sync::atomic::Ordering::Relaxed;
     ///
-    /// let atomic_owned: AtomicRaw<usize> = AtomicRaw::null();
-    /// assert_eq!(atomic_owned.tag(Relaxed), Tag::None);
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    /// assert_eq!(atomic_raw.tag(Relaxed), Tag::None);
     /// ```
     #[inline]
     #[must_use]
     pub fn tag(&self, order: Ordering) -> Tag {
         Tag::into_tag(self.ptr.load(order))
+    }
+
+    /// Sets a new [`Tag`] if the given condition is met.
+    ///
+    /// Returns `true` if the new [`Tag`] has been successfully set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// use sdd::{AtomicRaw, Tag};
+    ///
+    /// let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
+    /// assert!(atomic_raw.update_tag_if(Tag::Both, |p| p.tag() == Tag::None, Relaxed, Relaxed));
+    /// assert_eq!(atomic_raw.tag(Relaxed), Tag::Both);
+    /// ```
+    #[inline]
+    pub fn update_tag_if<F: FnMut(RawPtr<T>) -> bool>(
+        &self,
+        tag: Tag,
+        mut condition: F,
+        set_order: Ordering,
+        fetch_order: Ordering,
+    ) -> bool {
+        self.ptr
+            .fetch_update(
+                set_order,
+                fetch_order,
+                #[inline]
+                |ptr| {
+                    if condition(RawPtr::from(ptr)) {
+                        Some(Tag::update_tag(ptr, tag).cast_mut())
+                    } else {
+                        None
+                    }
+                },
+            )
+            .is_ok()
     }
 
     /// Fetches the [`RawPtr`], and applies a closure to it that returns an optional

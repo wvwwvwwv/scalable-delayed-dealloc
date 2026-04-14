@@ -1,5 +1,10 @@
 # Changelog
 
+4.8.4
+
+* API update: add `AtomicRaw::update_tag_if`.
+* Update `Guard::has_garbage` doc.
+
 4.8.3
 
 * Minor doc updates.

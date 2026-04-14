@@ -101,7 +101,10 @@ impl Guard {
         Collector::current_epoch()
     }
 
-    /// Returns `true` if the thread local container has garbage.
+    /// Returns `true` if the thread local container may have garbage.
+    ///
+    /// This method may return `true` even when there is no garbage if
+    /// [`set_has_garbage`](Self::set_has_garbage) was recently called.
     ///
     /// # Examples
     ///
@@ -117,7 +120,7 @@ impl Guard {
     /// ```
     #[inline]
     #[must_use]
-    pub const fn has_garbage(&self) -> bool {
+    pub fn has_garbage(&self) -> bool {
         Collector::has_garbage(self.collector_ptr)
     }
 

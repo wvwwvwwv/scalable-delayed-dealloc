@@ -264,7 +264,7 @@ impl Collector {
         Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed))
     }
 
-    /// Returns `true` if the [`Collector`] has garbage.
+    /// Returns `true` if the [`Collector`] may have garbage.
     #[inline]
     pub(super) const fn has_garbage(this_ptr: NonNull<Collector>) -> bool {
         unsafe { (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE }
@@ -681,6 +681,7 @@ impl CollectorRoot {
         Tag::unset_tag(self.head.load(Acquire)).cast_mut()
     }
 }
+
 impl Hasher for PointerHasher {
     #[inline]
     fn finish(&self) -> u64 {
@@ -715,6 +716,7 @@ impl<T, F: FnOnce(T)> Drop for Defer<T, F> {
         f(c);
     }
 }
+
 impl GarbageBag {
     /// Creates a new [`GarbageBag`].
     #[inline]
