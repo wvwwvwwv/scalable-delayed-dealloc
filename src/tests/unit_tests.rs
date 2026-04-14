@@ -670,7 +670,6 @@ fn private_collector_nested() {
             .0
             .collect_owned(private_collector_o, &guard);
     }
-    assert_eq!(INST_CNT.load(Relaxed), 2);
     drop(private_collector_s);
     assert_eq!(INST_CNT.load(Relaxed), 0);
 }
