@@ -147,7 +147,7 @@ impl Bitmap {
 }
 
 /// Number of [`CollectorArena`] slots in the global arena.
-static ARENA_LEN: usize = 32;
+const ARENA_LEN: usize = 32;
 
 /// Global arena of [`Collector`] instances.
 ///

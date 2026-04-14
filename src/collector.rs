@@ -26,7 +26,7 @@ use super::{Epoch, Tag};
 pub(super) struct Collector {
     /// Its state.
     state: AtomicU8,
-    /// Its announcement of the epoch value for other threads.
+    /// Its announcement of the epoch value.
     announcement: Epoch,
     /// Number of operations to trigger an attempt to update the global epoch.
     next_epoch_update: u8,
@@ -34,7 +34,7 @@ pub(super) struct Collector {
     arena_slot: u8,
     /// Number of active readers.
     num_readers: u32,
-    /// Garbage bag,
+    /// Garbage bag.
     bag: GarbageBag,
     /// Number of retired memory chunks in private garbage bags.
     private_bag_len: AtomicUsize,
@@ -123,7 +123,7 @@ impl Collector {
         self.arena_slot = arena_slot;
     }
 
-    /// Returns the slot data.
+    /// Returns the slot ID in the arena allocator.
     #[inline]
     pub(super) const fn slot(&self) -> u8 {
         self.arena_slot
@@ -168,7 +168,7 @@ impl Collector {
                 (*this_ptr.as_ptr()).num_readers = 1;
 
                 // The epoch value can be any number between the last time a guard was created in
-                // the thread and the most recent value of `GLOBAL_TOOR.epoch`.
+                // the thread and the most recent value of `GLOBAL_ROOT.epoch`.
                 let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
 
                 // Every epoch update, pointer loading, memory retirement, and memory

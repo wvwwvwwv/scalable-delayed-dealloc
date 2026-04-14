@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 pub(super) struct Link {
     /// Next [`Link`] pointer or reference counter.
     next_or_ref: AtomicPtr<()>,
-    /// Function to drop and deallocate the owner.
+    /// Function to drop and deallocate the instance.
     dealloc_fn: fn(*mut Link),
 }
 
