@@ -1,4 +1,4 @@
-//! [`LinkedList`] is a trait that implements lock-free concurrent singly linked list operations.
+//! [`LinkedList`] is a trait that implements lock-free singly linked list operations.
 
 use std::fmt::{self, Debug, Display};
 use std::ops::{Deref, DerefMut};
@@ -10,9 +10,9 @@ use super::{AtomicShared, Guard, Ptr, Shared, Tag};
 pub trait LinkedList: Sized {
     /// Returns a reference to the forward link.
     ///
-    /// The pointer value may be tagged if [`Self::mark`] or [`Self::delete_self`] has been
-    /// invoked. The [`AtomicShared`] must only be updated through [`LinkedList`] in order to keep
-    /// the linked list consistent.
+    /// The pointer value may be tagged if [`Self::mark`] or [`Self::delete_self`] is called.
+    /// The [`AtomicShared`] must only be updated through [`LinkedList`] to keep the linked list
+    /// consistent.
     fn link_ref(&self) -> &AtomicShared<Self>;
 
     /// Returns `true` if `self` is reachable and not marked.
@@ -346,7 +346,7 @@ pub trait LinkedList: Sized {
         let mut next_ptr = self.next_ptr(order, guard);
         let mut next_entry = next_ptr.get_shared();
         while !next_ptr.is_null() && next_entry.is_none() {
-            // The entry was released in the mean time.
+            // The entry was released in the meantime.
             next_ptr = next_ptr
                 .as_ref()
                 .map_or_else(Ptr::null, |n| n.next_ptr(Acquire, guard));
@@ -508,10 +508,10 @@ fn next_ptr_recursive<'g, T: LinkedList>(
             }
         };
 
-        // Do not allow a recursive call more than once.
+        // Limit recursive calls to at most once.
         depth = 0;
 
-        // Updates its link if there is an invalid entry between itself and the next valid one.
+        // Update the head's link if there is an invalid entry between it and the next valid one.
         if next_valid_ptr.with_tag(head_tag) != head_next_ptr {
             let next_valid_entry = next_valid_ptr.get_shared();
             if !next_valid_ptr.is_null() && next_valid_entry.is_none() {

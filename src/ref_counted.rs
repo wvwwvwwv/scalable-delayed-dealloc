@@ -7,8 +7,7 @@ use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed, Release};
 use super::collector::Collector;
 use super::link::Link;
 
-/// [`RefCounted`] stores an instance of type `T`, and a union of a link to the next
-/// garbage instance and the reference counter.
+/// [`RefCounted`] stores an instance of type `T`, and a [`Link`].
 #[repr(C)] // Prevent `link` from being reordered before `instance`.
 pub(super) struct RefCounted<T> {
     /// Instance of type `T`.
@@ -123,7 +122,7 @@ impl<T> RefCounted<T> {
 
     /// Drops a strong reference to the underlying instance.
     ///
-    /// Returns `true` if it the last reference was dropped.
+    /// Returns `true` if the last reference was dropped.
     #[inline]
     pub(super) fn drop_ref(&self) -> bool {
         // It does not have to be a load-acquire as everything's synchronized via the global

@@ -23,7 +23,7 @@ use super::{Guard, Owned, Shared};
 /// instances may be dropped on an arbitrary thread. See [`collect_owned`](Self::collect_owned) and
 /// [`collect_shared`](Self::collect_shared) for more safety notes.
 pub struct PrivateCollector {
-    /// [`SharedGarbageBag`] that is shared among multiple threads.
+    /// A [`SharedGarbageBag`] that is shared among multiple threads.
     ///
     /// While the thread-local [`Collector`] handles most retirements, the [`SharedGarbageBag`] acts
     /// as a secondary storage for memory chunks that failed to be collected locally, e.g., due to
@@ -68,7 +68,6 @@ impl PrivateCollector {
     /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
     /// shared among multiple threads. The [`Send`] constraint is intentionally not enforced at
     /// compile time for more flexibility.
-    ///
     ///
     /// # Examples
     ///
@@ -258,7 +257,7 @@ impl Drop for PrivateCollector {
 impl SharedGarbageBag {
     /// Exports memory chunks.
     ///
-    /// Returns the head, tail pointers and the length of the linked list.
+    /// Returns the head, tail, and length of the linked list.
     #[inline]
     pub(super) fn export(&self) -> (*mut Link, *mut Link, usize) {
         let Ok(head) = self.0.fetch_update(Relaxed, Acquire, |ptr| {

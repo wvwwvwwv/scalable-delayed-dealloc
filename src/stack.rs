@@ -107,7 +107,7 @@ impl<T> Stack<T> {
     /// use sdd::Stack;
     ///
     /// let stack: Stack<usize> = Stack::new();
-    ///```
+    /// ```
     #[cfg(not(feature = "loom"))]
     #[inline]
     #[must_use]
@@ -294,7 +294,7 @@ impl<T> Stack<T> {
         Ok(None)
     }
 
-    /// Peeks the newest entry.
+    /// Peeks at the newest entry.
     ///
     /// # Examples
     ///
@@ -321,7 +321,7 @@ impl<T> Stack<T> {
 
     /// Returns the number of entries in the [`Stack`].
     ///
-    /// This method iterates over all the entries in the [`Stack`] to count them, therefore its
+    /// This method iterates over all the entries in the [`Stack`] to count them, therefore, its
     /// time complexity is `O(N)`.
     ///
     /// # Examples
@@ -431,7 +431,7 @@ impl<T> Stack<T> {
             }
         }
 
-        // Extract the instance from the temporary entry.
+        // Extract the value from the temporary entry.
         Err(unsafe { new_entry.get_mut().unwrap_unchecked().take_inner() })
     }
 

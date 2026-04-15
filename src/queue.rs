@@ -11,7 +11,7 @@ use super::{AtomicShared, Guard, Ptr, Shared, Tag};
 pub struct Queue<T> {
     /// `oldest` points to the oldest entry in the [`Queue`].
     oldest: AtomicShared<LinkedEntry<T>>,
-    /// `newest` *eventually* points to the newest entry in the [`Queue`].
+    /// `newest` points to the newest entry in the [`Queue`].
     newest: AtomicShared<LinkedEntry<T>>,
 }
 
@@ -116,7 +116,7 @@ impl<T> Queue<T> {
     /// use sdd::Queue;
     ///
     /// let queue: Queue<usize> = Queue::new();
-    ///```
+    /// ```
     #[cfg(not(feature = "loom"))]
     #[inline]
     #[must_use]
@@ -138,7 +138,7 @@ impl<T> Queue<T> {
         }
     }
 
-    /// Pushes an instance of `T` without checking the lifetime of `T`.
+    /// Pushes an entry of `T` without checking the lifetime of `T`.
     ///
     /// Returns a [`Shared`] holding a strong reference to the newly pushed entry.
     ///
@@ -167,7 +167,7 @@ impl<T> Queue<T> {
         }
     }
 
-    /// Pushes an instance of `T` if the newest entry satisfies the given condition without
+    /// Pushes an entry of `T` if the newest entry satisfies the given condition without
     /// checking the lifetime of `T`.
     ///
     /// # Errors
@@ -232,7 +232,7 @@ impl<T> Queue<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error containing the oldest entry if the given condition is not met.
+    /// Returns an error containing the supplied value if the given condition is not met.
     ///
     /// # Examples
     ///
@@ -270,7 +270,7 @@ impl<T> Queue<T> {
         Ok(None)
     }
 
-    /// Peeks the oldest entry.
+    /// Peeks at the oldest entry.
     ///
     /// # Examples
     ///
@@ -439,7 +439,7 @@ impl<T> Queue<T> {
             }
         }
 
-        // Extract the instance from the temporary entry.
+        // Extract the value from the temporary entry.
         Err(unsafe { new_entry.get_mut().unwrap_unchecked().take_inner() })
     }
 

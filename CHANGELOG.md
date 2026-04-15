@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.5
+
+* Minor doc updates.
+
 4.8.4
 
 * API update: add `AtomicRaw::update_tag_if`.
@@ -84,7 +88,7 @@
 4.5.1
 
 * Migrate to [`codeberg`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc).
-* Remove `LinkedEntry::take_inner`: the method is highly dangerous to use.
+* Remove `LinkedEntry::take_inner`: the method is dangerous to use.
 
 4.5.0
 
@@ -129,7 +133,7 @@
 
 4.2.1
 
-* `u8` can be converted into `Epoch`.
+* `u8` can be converted to `Epoch`.
 
 4.2.0
 
@@ -162,7 +166,7 @@
 
 3.0.9
 
-* Fix unsound `Sync` implementations of `AtomicShared` and `Shared`; previously, the `Sync` implementation allowed an arbitrary thread to own/drop the contained instance.
+* Fix unsound `Sync` implementations of `AtomicShared` and `Shared`; previously, the `Sync` implementation allowed an arbitrary thread to own or drop the contained instance.
 
 3.0.8
 
@@ -186,7 +190,7 @@
 
 3.0.2
 
-* Make `SDD` much more friendly to `Miri`.
+* Make `SDD` much more Miri-friendly.
 
 3.0.1
 
@@ -219,7 +223,7 @@
 
 1.4.0
 
-* `Epoch` is now a 4-state type (3 -> 4).
+* `Epoch` is now a 4-state type (3 → 4).
 
 1.3.0
 
@@ -236,11 +240,12 @@
 
 1.0.1
 
-* Relax trait bounds of `Guard::defer_execute`.
+* Relaxed trait bounds of `Guard::defer_execute`.
 
 1.0.0
 
 * Minor code cleanup.
+
 
 0.2.0
 

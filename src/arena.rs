@@ -9,7 +9,7 @@ use super::collector::Collector;
 
 /// Acquires or allocates a [`Collector`].
 ///
-/// If the global arena is full, this function will allocate a new [`Collector`] on the heap.
+/// If the global arena is full, this function allocates a new [`Collector`] on the heap.
 pub(super) fn acquire() -> *mut Collector {
     // Try to acquire a slot in the global arena.
     for (arena_slot, bitmap) in GLOBAL_COLLECTOR_ARENA.0.iter().enumerate() {

@@ -12,9 +12,9 @@ pub(super) struct Link {
     dealloc_fn: fn(*mut Link),
 }
 
-/// [`DeferredClosure`] invokes the supplied closure at its drop method.
+/// [`DeferredClosure`] invokes the supplied closure when dropped.
 pub(super) struct DeferredClosure<F: 'static + FnOnce()> {
-    /// Function to invoke at `fn drop`.
+    /// Function to invoke in the `drop` method.
     f: ManuallyDrop<F>,
     /// Enables it to be enqueued in a garbage queue.
     link: Link,

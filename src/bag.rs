@@ -16,7 +16,7 @@ use super::{Guard, LinkedEntry, LinkedList, Stack};
 /// in a fixed-size array, and the rest are managed by its backup container; this makes a [`Bag`]
 /// especially efficient if the expected number of instances does not exceed `ARRAY_LEN`.
 ///
-/// The maximum value of `ARRAY_LEN` is limited to `usize::BITS / 2` which is the default value.
+/// The maximum value of `ARRAY_LEN` is limited to `usize::BITS / 2`, which is the default value.
 #[derive(Debug)]
 pub struct Bag<T, const ARRAY_LEN: usize = DEFAULT_ARRAY_LEN> {
     /// Primary storage.
@@ -25,7 +25,7 @@ pub struct Bag<T, const ARRAY_LEN: usize = DEFAULT_ARRAY_LEN> {
     stack: Stack<Storage<T, ARRAY_LEN>>,
 }
 
-/// A mutable iterator over the entries of a [`Bag`].
+/// A mutable iterator over the entries in a [`Bag`].
 #[derive(Debug)]
 pub struct IterMut<'b, T, const ARRAY_LEN: usize = DEFAULT_ARRAY_LEN> {
     bag: &'b mut Bag<T, ARRAY_LEN>,
@@ -33,7 +33,7 @@ pub struct IterMut<'b, T, const ARRAY_LEN: usize = DEFAULT_ARRAY_LEN> {
     current_stack_entry: Option<&'b mut LinkedEntry<Storage<T, ARRAY_LEN>>>,
 }
 
-/// An iterator that moves out of a [`Bag`].
+/// An owning iterator over the entries in a [`Bag`].
 #[derive(Debug)]
 pub struct IntoIter<T, const ARRAY_LEN: usize = DEFAULT_ARRAY_LEN> {
     bag: Bag<T, ARRAY_LEN>,
@@ -151,7 +151,7 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
         }
     }
 
-    /// Pops an instance in the [`Bag`] if not empty.
+    /// Pops an instance from the [`Bag`] if not empty.
     ///
     /// # Examples
     ///
@@ -216,8 +216,8 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
 
     /// Returns the number of entries in the [`Bag`].
     ///
-    /// This method iterates over all the entry arrays in the [`Bag`] to count the number of
-    /// entries; therefore, its time complexity is `O(N)`.
+    /// This method iterates over all entry arrays in the [`Bag`] to count the number of entries;
+    /// therefore, its time complexity is `O(N)`.
     ///
     /// # Examples
     ///
@@ -418,6 +418,7 @@ impl<T, const ARRAY_LEN: usize> UnwindSafe for IntoIter<T, ARRAY_LEN> where T: U
 
 impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
     /// Creates a new [`Storage`].
+    #[inline]
     const fn new() -> Self {
         #[allow(clippy::uninit_assumed_init)]
         Storage {
@@ -426,7 +427,8 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
         }
     }
 
-    /// Creates a new [`Storage`] with one inserted.
+    /// Creates a new [`Storage`] with one instance inserted.
+    #[inline]
     fn with_val(val: T) -> Self {
         #[allow(clippy::uninit_assumed_init)]
         let storage = Self {
@@ -440,6 +442,7 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
     }
 
     /// Returns the number of entries.
+    #[inline]
     fn len(&self) -> usize {
         let metadata = self.metadata.load(Relaxed);
         let instance_bitmap = Self::instance_bitmap(metadata);
@@ -563,7 +566,7 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
         }
     }
 
-    /// Pops all the values, and folds them.
+    /// Pops all the values and folds them.
     #[allow(clippy::cast_possible_truncation)]
     fn pop_all<B, F: FnMut(B, T) -> B>(&self, init: B, fold: &mut F) -> B {
         struct ExitGuard<F: FnOnce()>(Option<F>);
@@ -631,11 +634,13 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
     }
 
     #[allow(clippy::cast_possible_truncation)]
+    #[inline]
     const fn instance_bitmap(metadata: usize) -> u32 {
         metadata.wrapping_shr(ARRAY_LEN as u32) as u32
     }
 
     #[allow(clippy::cast_possible_truncation)]
+    #[inline]
     const fn owned_bitmap(metadata: usize) -> u32 {
         (metadata % (1_usize << ARRAY_LEN)) as u32
     }
@@ -659,4 +664,5 @@ impl<T, const ARRAY_LEN: usize> Drop for Storage<T, ARRAY_LEN> {
 }
 
 unsafe impl<T: Send, const ARRAY_LEN: usize> Send for Storage<T, ARRAY_LEN> {}
+
 unsafe impl<T: Send + Sync, const ARRAY_LEN: usize> Sync for Storage<T, ARRAY_LEN> {}
