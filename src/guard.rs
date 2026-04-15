@@ -7,12 +7,13 @@ use super::link::DeferredClosure;
 use super::link::Link;
 use super::private_collector::SharedGarbageBag;
 
-/// [`Guard`] allows the user to read [`AtomicShared`](super::AtomicShared) and keeps the
-/// underlying instance pinned to the thread.
+/// [`Guard`] allows the user to read [`AtomicOwned`](super::AtomicOwned),
+/// [`AtomicShared`](super::AtomicShared), and [`AtomicRaw`](super::AtomicRaw) while keeping the
+/// underlying instance pinned in the current thread.
 ///
-/// [`Guard`] internally prevents the global epoch value from passing through the value
-/// announced by the current thread, thus keeping reachable instances in the thread from being
-/// garbage collected.
+/// [`Guard`] internally prevents the global epoch from advancing past the value announced by
+/// the current thread, thereby preventing reachable instances in the thread from being garbage
+/// collected.
 #[derive(Debug)]
 pub struct Guard {
     collector_ptr: NonNull<Collector>,
@@ -23,8 +24,7 @@ impl Guard {
     ///
     /// # Panics
     ///
-    /// The maximum number of [`Guard`] instances in a thread is limited to `u32::MAX`; a
-    /// thread panics when the number of [`Guard`] instances in the thread exceeds the limit.
+    /// Panics if the maximum number of [`Guard`] instances in a thread, `u32::MAX`, is exceeded.
     ///
     /// # Examples
     ///
@@ -41,20 +41,14 @@ impl Guard {
         Self { collector_ptr }
     }
 
-    /// Returns the epoch in which the current thread lives.
+    /// Returns the epoch currently witnessed by the thread.
     ///
-    /// This method can be used to check whether a retired memory region is potentially reachable or
-    /// not. A chunk of memory retired in a witnessed [`Epoch`] can be deallocated after the thread
-    /// has observed three new epochs. For instance, if the witnessed epoch value is `1` in the
-    /// current thread where the global epoch value is `2`, and an instance is retired in the same
-    /// thread, the instance can be dropped when the thread witnesses `0` which is three epochs away
-    /// from `1`.
-    ///
-    /// In other words, there can be potential readers of the memory chunk until the current thread
-    /// witnesses the previous epoch. In the above example, the global epoch can be in `2`
-    /// while the current thread has only witnessed `1`, and therefore there can a reader of the
-    /// memory chunk in another thread in epoch `2`. The reader can survive until the global epoch
-    /// reaches `0`, because the thread being in `2` prevents the global epoch from reaching `0`.
+    /// This method can be used to determine whether a retired memory region is potentially
+    /// reachable. A memory region retired in a witnessed [`Epoch`] can be deallocated only after
+    /// the thread has observed three subsequent epochs. For instance, if the witnessed epoch
+    /// value is `1` while the global epoch is `2`, and an instance is retired in the same thread,
+    /// that instance can be dropped when the thread witnesses epoch `4`, which is three epochs
+    /// away from `1`.
     ///
     /// # Examples
     ///
@@ -101,9 +95,9 @@ impl Guard {
         Collector::current_epoch()
     }
 
-    /// Returns `true` if the thread local container may have garbage.
+    /// Returns `true` if the thread-local garbage collector may contain garbage.
     ///
-    /// This method may return `true` even when there is no garbage if
+    /// This method may return `true` even when no garbage exists if
     /// [`set_has_garbage`](Self::set_has_garbage) was recently called.
     ///
     /// # Examples
@@ -124,7 +118,7 @@ impl Guard {
         Collector::has_garbage(self.collector_ptr)
     }
 
-    /// Sets the garbage flag to allow this thread to advance the global epoch.
+    /// Sets the garbage flag to allow the thread to advance the global epoch.
     ///
     /// # Examples
     ///
@@ -142,7 +136,7 @@ impl Guard {
         Collector::set_has_garbage(self.collector_ptr);
     }
 
-    /// Forces the [`Guard`] to try to start a new epoch when it is dropped.
+    /// Signals to the [`Guard`] that it should try to advance to a new epoch when dropped.
     ///
     /// # Examples
     ///
@@ -163,11 +157,10 @@ impl Guard {
         Collector::accelerate(self.collector_ptr);
     }
 
-    /// Executes the supplied closure at a later point of time.
+    /// Executes the supplied closure at a later point in time.
     ///
-    /// It is guaranteed that the closure will be executed after every [`Guard`] at the moment when
-    /// the method was invoked is dropped, however it is totally non-deterministic when exactly the
-    /// closure will be executed.
+    /// The closure is guaranteed to execute after all [`Guard`] instances present when the method
+    /// was invoked have been dropped, though the exact timing is non-deterministic.
     ///
     /// # Examples
     ///
@@ -182,12 +175,12 @@ impl Guard {
         Collector::collect(self.collector_ptr, DeferredClosure::alloc(f), null());
     }
 
-    /// Collects the memory chunk.
+    /// Collects a memory chunk into the thread-local garbage collector.
     pub(super) fn collect(&self, ptr: *mut Link, shared_garbage_bag: *const SharedGarbageBag) {
         Collector::collect(self.collector_ptr, ptr, shared_garbage_bag);
     }
 
-    /// Purges all the memory regions in the private collector.
+    /// Purges all memory regions from the thread-local private garbage collector.
     pub(super) fn purge(&self, shared_garbage_bag: *const SharedGarbageBag) {
         Collector::purge(self.collector_ptr, shared_garbage_bag);
     }

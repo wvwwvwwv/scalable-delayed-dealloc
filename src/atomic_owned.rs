@@ -23,11 +23,11 @@ pub type OwnedPtrPair<'g, T> = (Option<Owned<T>>, Ptr<'g, T>);
 impl<T: 'static> AtomicOwned<T> {
     /// Creates a new [`AtomicOwned`] from an instance of `T`.
     ///
-    /// The type of the instance must be determined at compile-time, must not contain non-static
-    /// references, and must not be a non-static reference since the instance can theoretically
-    /// live as long as the process. For instance, `struct Disallowed<'l, T>(&'l T)` is not
-    /// allowed, because an instance of the type cannot outlive `'l` whereas the garbage collector
-    /// does not guarantee that the instance is dropped within `'l`.
+    /// The type of the instance must be determined at compile-time and must not contain non-static
+    /// references, as the instance can theoretically live as long as the process. For instance,
+    /// `struct Disallowed<'l, T>(&'l T)` is not allowed because an instance of that type cannot
+    /// outlive `'l`, whereas the garbage collector does not guarantee that the instance is dropped
+    /// within `'l`.
     ///
     /// # Examples
     ///
@@ -45,7 +45,7 @@ impl<T: 'static> AtomicOwned<T> {
 }
 
 impl<T> AtomicOwned<T> {
-    /// Creates a new [`AtomicOwned`] from an [`Owned`] of `T`.
+    /// Converts an [`Owned`] instance into an [`AtomicOwned`].
     ///
     /// # Examples
     ///
@@ -65,7 +65,7 @@ impl<T> AtomicOwned<T> {
         Self { ptr }
     }
 
-    /// Creates a new [`AtomicOwned`] from an [`Owned`] of `T`.
+    /// Converts an [`Owned`] instance into an [`AtomicOwned`] for loom testing.
     #[cfg(feature = "loom")]
     #[inline]
     #[must_use]
@@ -76,7 +76,7 @@ impl<T> AtomicOwned<T> {
         Self { ptr }
     }
 
-    /// Creates a null [`AtomicOwned`].
+    /// Creates a null [`AtomicOwned`] that does not own any instance.
     ///
     /// # Examples
     ///
@@ -93,7 +93,7 @@ impl<T> AtomicOwned<T> {
         Self { ptr }
     }
 
-    /// Creates a null [`AtomicOwned`].
+    /// Creates a null [`AtomicOwned`] that does not own any instance (loom variant).
     #[cfg(feature = "loom")]
     #[inline]
     #[must_use]
@@ -102,7 +102,7 @@ impl<T> AtomicOwned<T> {
         Self { ptr }
     }
 
-    /// Returns `true` if the [`AtomicOwned`] is null.
+    /// Returns `true` if the [`AtomicOwned`] is null and does not own any instance.
     ///
     /// # Examples
     ///
@@ -121,7 +121,7 @@ impl<T> AtomicOwned<T> {
         Tag::unset_tag(self.ptr.load(order)).is_null()
     }
 
-    /// Loads a pointer value from the [`AtomicOwned`].
+    /// Loads a pointer value from the [`AtomicOwned`] with the specified memory ordering.
     ///
     /// # Examples
     ///
@@ -143,7 +143,7 @@ impl<T> AtomicOwned<T> {
         ptr
     }
 
-    /// Stores the given value into the [`AtomicOwned`] and returns the original value.
+    /// Atomically stores the given value into the [`AtomicOwned`], returning the previous value.
     ///
     /// # Examples
     ///
@@ -184,7 +184,7 @@ impl<T> AtomicOwned<T> {
         (NonNull::new(prev_ptr).map(Owned::from), tag)
     }
 
-    /// Returns its [`Tag`].
+    /// Returns the current [`Tag`] of the [`AtomicOwned`].
     ///
     /// # Examples
     ///
@@ -202,7 +202,7 @@ impl<T> AtomicOwned<T> {
         Tag::into_tag(self.ptr.load(order))
     }
 
-    /// Sets a new [`Tag`] if the given condition is met.
+    /// Conditionally sets a new [`Tag`] if the provided condition is satisfied.
     ///
     /// Returns `true` if the new [`Tag`] has been successfully set.
     ///
@@ -241,13 +241,13 @@ impl<T> AtomicOwned<T> {
             .is_ok()
     }
 
-    /// Stores `new` into the [`AtomicOwned`] if the current value is the same as `current`.
+    /// Atomically stores `new` into the [`AtomicOwned`] if the current value matches `current`.
     ///
-    /// Returns the previously held value and the updated [`Ptr`].
+    /// Returns the previously held value and the updated [`Ptr`] on success.
     ///
     /// # Errors
     ///
-    /// Returns `Err` with the supplied [`Owned`] and the current [`Ptr`].
+    /// Returns `Err` containing the supplied [`Owned`] and the current [`Ptr`] on failure.
     ///
     /// # Examples
     ///
@@ -307,15 +307,15 @@ impl<T> AtomicOwned<T> {
         }
     }
 
-    /// Stores `new` into the [`AtomicOwned`] if the current value is the same as `current`.
+    /// Atomically stores `new` into the [`AtomicOwned`] if the current value matches `current`.
     ///
-    /// This method is allowed to spuriously fail even when the comparison succeeds.
+    /// This method may spuriously fail even when the comparison succeeds.
     ///
-    /// Returns the previously held value and the updated [`Ptr`].
+    /// Returns the previously held value and the updated [`Ptr`] on success.
     ///
     /// # Errors
     ///
-    /// Returns `Err` with the supplied [`Owned`] and the current [`Ptr`].
+    /// Returns `Err` containing the supplied [`Owned`] and the current [`Ptr`] on failure.
     ///
     /// # Examples
     ///
@@ -373,9 +373,9 @@ impl<T> AtomicOwned<T> {
         }
     }
 
-    /// Converts `self` into an [`Owned`].
+    /// Consumes `self` and converts it into an [`Owned`] instance.
     ///
-    /// Returns `None` if `self` did not own an instance.
+    /// Returns `None` if the [`AtomicOwned`] was null and did not own an instance.
     ///
     /// # Examples
     ///

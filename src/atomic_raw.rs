@@ -13,7 +13,7 @@ use super::{Guard, RawPtr, Tag};
 /// [`AtomicRaw`] does not own the underlying instance, allowing the user to control the lifetime of
 /// instances of type `T`.
 ///
-/// [`AtomicRaw`] does not own the pointed-to instance, and the user needs to convert the pointer
+/// Since [`AtomicRaw`] does not own the pointed-to instance, the user needs to convert the pointer
 /// into an [`Owned`](super::Owned) through [`Owned::from_raw`](super::Owned::from_raw) in order to
 /// reclaim the memory.
 ///
@@ -147,7 +147,7 @@ impl<T> AtomicRaw<T> {
         self.ptr.store(ptr.underlying_ptr().cast_mut(), order);
     }
 
-    /// Stores the given value into the [`AtomicRaw`] and returns the original value.
+    /// Atomically stores the given value into the [`AtomicRaw`], returning the previous value.
     ///
     /// # Examples
     ///
@@ -246,7 +246,7 @@ impl<T> AtomicRaw<T> {
     ///
     /// # Errors
     ///
-    /// Returns the previous [`RawPtr`] if the closure returned `None`.
+    /// Returns the previous [`RawPtr`] if the closure returned `None`, wrapped in `Err`.
     ///
     /// # Examples
     ///
@@ -291,13 +291,13 @@ impl<T> AtomicRaw<T> {
             .map(|raw| RawPtr::from(raw))
     }
 
-    /// Stores `new` into the [`AtomicRaw`] if the current [`RawPtr`] is the same as `current`.
+    /// Atomically stores `new` into the [`AtomicRaw`] if the current [`RawPtr`] matches `current`.
     ///
     /// Returns the previously held [`RawPtr`].
     ///
     /// # Errors
     ///
-    /// Returns the previous [`RawPtr`] if the supplied [`RawPtr`] did not equal `current`.
+    /// Returns the previous [`RawPtr`] if the supplied [`RawPtr`] did not match `current`, wrapped in `Err`.
     ///
     /// # Examples
     ///

@@ -3,9 +3,9 @@
 [![Cargo](https://img.shields.io/crates/v/sdd)](https://crates.io/crates/sdd)
 ![Crates.io](https://img.shields.io/crates/l/sdd)
 
-A scalable lock-free delayed memory reclaimer that emulates garbage collection by keeping track of memory reachability.
+A scalable lock-free delayed memory reclaimer that emulates garbage collection by tracking memory reachability.
 
-The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users will find `sdd` more straightforward to use as `sdd` provides smart pointer types along with raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` retire the contained value when the last reference is dropped.
+The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/), however, users will find `sdd` more straightforward to use as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire the contained value when the last reference is dropped.
 
 ## Features
 
@@ -16,8 +16,8 @@ The delayed deallocation algorithm is based on a variant of epoch-based reclamat
 ## Examples
 
 * `AtomicOwned` and `Owned` for managed instances.
-* `AtomicShared` and `Shared` for reference-counted instances: slower than `AtomicOwned`.
-* `AtomicRaw` and `Owned` for manual pointer operations: faster than `AtomicOwned`.
+* `AtomicShared` and `Shared` for reference-counted instances: slower than `AtomicOwned` and `AtomicRaw`.
+* `AtomicRaw` for manual pointer operations: faster than `AtomicOwned` and `AtomicShared`.
 
 ```rust
 use sdd::{AtomicOwned, AtomicRaw, AtomicShared, Guard, Owned, PrivateCollector, Ptr, RawPtr, Shared, Tag};
@@ -31,10 +31,10 @@ let atomic_owned: AtomicOwned<usize> = AtomicOwned::new(19);
 // `AtomicShared<T>` and `Shared<T>` are smart pointers that retain shared ownership of an instance
 // of type `T`.
 //
-// `AtomicShared<T>` and `Shared<T>` use an atomic counter to track references, which makes them
-// generally much slower than `AtomicOwned<T>`, `AtomicRaw<T>`, and `Owned<T>`.
-// 
-// `atomic_shared` holds a reference to `17`. 
+// These types use an atomic counter to track references, which makes them generally slower than
+// `AtomicOwned<T>` and `AtomicRaw<T>`.
+//
+// `atomic_shared` holds a reference to `17`.
 let atomic_shared: AtomicShared<usize> = AtomicShared::new(17);
 
 // `AtomicRaw<T>` is analogous to `AtomicPtr<T>` in the standard library.
@@ -45,7 +45,7 @@ let atomic_raw: AtomicRaw<usize> = AtomicRaw::null();
 // `guard` prevents the garbage collector from dropping reachable instances.
 let guard = Guard::new();
 
-// `ptr` cannot outlive `guard`.
+// `ptr` is protected by `guard` and cannot outlive it.
 let mut ptr: Ptr<usize> = atomic_owned.load(Relaxed, &guard);
 assert_eq!(*ptr.as_ref().unwrap(), 19);
 
@@ -59,7 +59,7 @@ atomic_raw.compare_exchange(
     Relaxed,
     &guard);
 
-// `ptr` is not tagged, so CAS fails.
+// `ptr` is not tagged, so the compare-and-swap operation fails.
 assert!(atomic_owned.compare_exchange(
     ptr,
     (Some(Owned::new(18)), Tag::First),
@@ -90,7 +90,7 @@ atomic_raw.store(raw_ptr, Relaxed);
 drop(shared);
 drop(atomic_owned);
 
-// `19` is still valid as `guard` keeps the garbage collector from dropping it.
+// `19` is still valid as `guard` prevents the garbage collector from dropping it.
 assert_eq!(*ptr.as_ref().unwrap(), 19);
 
 // `7` can also be accessed through `atomic_raw`.
@@ -99,11 +99,11 @@ let raw_ptr = atomic_raw.load(Relaxed, &guard);
 // Using a `RawPtr` requires an `unsafe` block.
 assert_eq!(unsafe { *raw_ptr.into_ptr().as_ref().unwrap() }, 7);
 
-// `RawPtr` can be converted into `Owned`.
+// `RawPtr` can be converted into an `Owned` for automatic memory management.
 let owned = unsafe { Owned::from_raw(raw_ptr).unwrap() };
 drop(owned);
 
-// Execution of a closure can be deferred until all the current readers are gone.
+// Execution of a closure can be deferred until all current readers are gone.
 guard.defer_execute(|| println!("deferred"));
 drop(guard);
 
@@ -122,13 +122,13 @@ unsafe {
     assert!(private_collector.collect_shared(shared, &Guard::new()));
 }
 
-// Dropping `private_collector` deallocates both `37` and `43`.
+// Dropping `private_collector` immediately deallocates both `37` and `43`.
 drop(private_collector);
 ```
 
 ## Memory Overhead
 
-Retired instances are stored in intrusive queues in thread-local storage, and therefore, additional space for `(AtomicPtr<()> /* next */, fn(*mut ()) /* drop */)` is allocated per instance.
+Retired instances are stored in intrusive queues in thread-local storage, requiring additional space for `(AtomicPtr<()> /* next */, fn(*mut ()) /* drop */)` per instance.
 
 ## Performance
 
@@ -136,11 +136,11 @@ The average time taken to enter and exit a protected region: less than a nanosec
 
 ## Applications
 
-[`sdd`](https://crates.io/crates/sdd) provides widely used lock-free concurrent data structures, including [`LinkedList`](#linkedlist), [`Bag`](#bag), [`Queue`](#queue), and [`Stack`](#stack). Note that these are implemented using [`AtomicShared`] rather than [`AtomicRaw`], prioritizing functionality over performance. For performance-critical applications, consider implementing data structures with [`AtomicRaw`] instead.
+[`sdd`](https://crates.io/crates/sdd) provides widely used lock-free concurrent data structures, including [`LinkedList`](#linkedlist), [`Bag`](#bag), [`Queue`](#queue), and [`Stack`](#stack). Note that these are implemented using [`AtomicShared`] rather than [`AtomicRaw`] to prioritize functionality over performance. For performance-critical applications, consider implementing data structures with [`AtomicRaw`] instead.
 
 ### `LinkedList`
 
-[`LinkedList`](#linkedlist) is a trait that implements lock-free concurrent singly linked list operations. It additionally provides a method for marking a linked list entry to denote a user-defined state.
+[`LinkedList`](#linkedlist) is a trait that implements lock-free concurrent singly linked list operations and provides a method for marking a linked list entry with a user-defined state.
 
 ```rust
 use std::sync::atomic::Ordering::Relaxed;
@@ -168,7 +168,7 @@ assert!(!head.is_marked(Relaxed));
 head.mark(Relaxed);
 assert!(head.is_marked(Relaxed));
 
-// `next_ptr` traverses the linked list.
+// `next_ptr` traverses to the next entry in the linked list.
 let next_ptr = head.next_ptr(Relaxed, &guard);
 assert_eq!(next_ptr.as_ref().unwrap().1, 1);
 
@@ -179,7 +179,7 @@ assert!(head.next_ptr(Relaxed, &guard).is_null());
 
 ### `Bag`
 
-[`Bag`](#bag) is a concurrent lock-free unordered container. [`Bag`](#bag) is completely opaque, disallowing access to contained instances until they are popped. [`Bag`](#bag) is especially efficient if the number of contained instances can be maintained under `ARRAY_LEN (default: usize::BITS / 2)`.
+[`Bag`](#bag) is a concurrent lock-free unordered container that is completely opaque, disallowing access to contained instances until they are popped. It is especially efficient when the number of contained instances is maintained under `ARRAY_LEN` (default: `usize::BITS / 2`).
 
 ```rust
 use sdd::Bag;

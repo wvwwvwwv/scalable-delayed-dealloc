@@ -6,7 +6,7 @@ use std::{ptr, ptr::NonNull};
 use super::ref_counted::RefCounted;
 use super::{Shared, Tag};
 
-/// [`Ptr`] is a pointer that allows to safe access to the pointed-to instance.
+/// [`Ptr`] is a pointer that allows safe access to the pointed-to instance.
 #[derive(Debug)]
 pub struct Ptr<'g, T> {
     ptr: *const RefCounted<T>,
@@ -210,7 +210,7 @@ impl<'g, T> Ptr<'g, T> {
         RefCounted::inst_ptr(Tag::unset_tag(self.ptr))
     }
 
-    /// Tries to create a pointer to the underlying instance without checking tag bits.
+    /// Creates a raw pointer to the underlying instance without checking tag bits.
     ///
     /// # Safety
     ///

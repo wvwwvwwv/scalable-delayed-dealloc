@@ -24,9 +24,9 @@ use super::{Epoch, Tag};
 /// when they are globally unreachable.
 #[repr(align(128))]
 pub(super) struct Collector {
-    /// Its state.
+    /// The current state of the collector.
     state: AtomicU8,
-    /// Its announcement of the epoch value.
+    /// The announced epoch value for this collector.
     announcement: Epoch,
     /// Number of operations to trigger an attempt to update the global epoch.
     next_epoch_update: u8,
@@ -40,7 +40,7 @@ pub(super) struct Collector {
     private_bag_len: AtomicUsize,
     /// Private garbage bags.
     private_bags: HashMap<*const SharedGarbageBag, GarbageBag, BuildHasherDefault<PointerHasher>>,
-    /// Private garbage bag lock.
+    /// Lock for accessing private garbage bags.
     private_bag_lock: Lock,
     /// Pointer to the next [`Collector`].
     next: *mut Collector,
@@ -61,36 +61,36 @@ pub(super) struct CollectorRoot {
 #[derive(Default)]
 struct PointerHasher(u64);
 
-/// [`Defer`] executes the closure when the scope exits.
+/// [`Defer`] executes a closure when the scope exits.
 struct Defer<T, F: FnOnce(T)> {
     drop_callback: ManuallyDrop<(T, F)>,
 }
 
-/// Garbage bag, temporarily storing memory chunks that are potentially accessible.
+/// Garbage bag that temporarily stores memory chunks that are potentially accessible.
 struct GarbageBag {
-    /// Previous garbage queue.
+    /// Pointer to the previous garbage queue.
     prev: *mut Link,
-    /// Current garbage queue.
+    /// Pointer to the current garbage queue.
     current: *mut Link,
-    /// Next garbage queue.
+    /// Pointer to the next garbage queue.
     next: *mut Link,
 }
 
-/// [`CollectorAnchor`] helps allocate and cleanup the thread-local [`Collector`].
+/// [`CollectorAnchor`] helps allocate and clean up the thread-local [`Collector`].
 struct CollectorAnchor;
 
-/// Special lock implemenation for `loom`.
+/// Special lock implementation for `loom`.
 #[cfg(feature = "loom")]
 struct Lock(AtomicU8);
 
 impl Collector {
-    /// The number of quiescent states before an epoch update is triggered.
+    /// The number of quiescent states before triggering an epoch update.
     const CADENCE: u8 = 1_u8 << 7;
 
     /// Represents a quiescent state.
     const INACTIVE: u8 = Epoch::NUM_EPOCHS;
 
-    /// Represents a terminated thread state.
+    /// Represents a terminated or invalid thread state.
     const INVALID: u8 = Epoch::NUM_EPOCHS << 1;
 
     /// Creates a new [`Collector`].
@@ -152,7 +152,7 @@ impl Collector {
         })
     }
 
-    /// Acknowledges a new [`Guard`](super::Guard) being instantiated.
+    /// Notifies that a new [`Guard`](super::Guard) is being created.
     ///
     /// # Panics
     ///
@@ -216,7 +216,7 @@ impl Collector {
         }
     }
 
-    /// Acknowledges an existing [`Guard`](super::Guard) being dropped.
+    /// Notifies that an existing [`Guard`](super::Guard) is being dropped.
     #[inline]
     pub(super) fn end_guard(this_ptr: NonNull<Collector>) {
         unsafe {
@@ -249,7 +249,7 @@ impl Collector {
         }
     }
 
-    /// Returns the current epoch.
+    /// Returns the current global epoch value.
     #[inline]
     pub(super) fn current_epoch() -> Epoch {
         // It is called by an active `Guard` therefore it is after a `SeqCst` memory barrier. Each
@@ -264,13 +264,13 @@ impl Collector {
         Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed))
     }
 
-    /// Returns `true` if the [`Collector`] may have garbage.
+    /// Returns `true` if the [`Collector`] potentially contains garbage.
     #[inline]
     pub(super) const fn has_garbage(this_ptr: NonNull<Collector>) -> bool {
         unsafe { (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE }
     }
 
-    /// Sets the garbage flag to allow this thread to advance the global epoch.
+    /// Sets the flag indicating this thread has garbage, allowing epoch advancement.
     #[inline]
     pub(super) const fn set_has_garbage(this_ptr: NonNull<Collector>) {
         unsafe {
@@ -281,7 +281,7 @@ impl Collector {
         }
     }
 
-    /// Collects retired memory chunks.
+    /// Collects retired memory chunks into appropriate garbage bags.
     #[inline]
     pub(super) fn collect(
         this_ptr: NonNull<Collector>,
@@ -315,7 +315,7 @@ impl Collector {
         }
     }
 
-    /// Purges retired memory chunks in the specified private garbage collector.
+    /// Purges retired memory chunks from the specified private garbage bag.
     #[inline]
     pub(super) fn purge(this_ptr: NonNull<Collector>, shared_garbage_bag: *const SharedGarbageBag) {
         unsafe {
@@ -365,7 +365,7 @@ impl Collector {
         link_len
     }
 
-    /// Clears all the retired memory chunks for dropping or recycling the [`Collector`].
+    /// Clears all retired memory chunks for dropping or recycling the [`Collector`].
     ///
     /// Returns `false` if the cleanup failed.
     #[inline]
@@ -421,14 +421,14 @@ impl Collector {
         true
     }
 
-    /// Allocates a new [`Collector`].
+    /// Allocates a new [`Collector`] instance.
     fn alloc() -> NonNull<Collector> {
         let ptr = arena::acquire();
         Self::push(ptr);
         unsafe { NonNull::new_unchecked(ptr) }
     }
 
-    /// Pushes the [`Collector`] into the chain.
+    /// Pushes the [`Collector`] into the global linked list.
     fn push(collector: *mut Collector) {
         let mut current = GLOBAL_ROOT.head.load(Relaxed);
         loop {
@@ -450,7 +450,7 @@ impl Collector {
         }
     }
 
-    /// Rotates garbage bags.
+    /// Rotates the garbage bags and deallocates the old ones.
     fn rotate_bags(this_ptr: NonNull<Collector>) {
         unsafe {
             let (link, empty) = (*this_ptr.as_ptr()).bag.rotate();
@@ -468,7 +468,7 @@ impl Collector {
         }
     }
 
-    /// Rotates private garbage bags.
+    /// Rotates the private garbage bags for all collectors.
     fn rotate_private_bags(this_ptr: NonNull<Collector>, epoch: Option<Epoch>) {
         unsafe {
             (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
@@ -515,7 +515,7 @@ impl Collector {
         }
     }
 
-    /// Scans the [`Collector`] linked list to update the global epoch.
+    /// Scans the [`Collector`] linked list to advance the global epoch.
     fn scan(this_ptr: NonNull<Collector>) {
         unsafe {
             debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INVALID, 0);
@@ -626,7 +626,7 @@ impl Collector {
         }
     }
 
-    /// Locks the chain.
+    /// Acquires the lock on the collector chain.
     #[inline]
     fn lock_chain() -> Result<*mut Collector, *mut Collector> {
         GLOBAL_ROOT
@@ -647,7 +647,7 @@ impl Collector {
             .map(|p| Tag::unset_tag(p).cast_mut())
     }
 
-    /// Unlocks the chain.
+    /// Releases the lock on the collector chain.
     #[inline]
     fn unlock_chain() {
         loop {
@@ -675,7 +675,7 @@ impl Collector {
 }
 
 impl CollectorRoot {
-    /// Gets the [`Collector`] chain head.
+    /// Gets the head of the [`Collector`] linked list.
     #[inline]
     fn head(&self) -> *mut Collector {
         Tag::unset_tag(self.head.load(Acquire)).cast_mut()
@@ -700,7 +700,7 @@ impl Hasher for PointerHasher {
 }
 
 impl<T, F: FnOnce(T)> Defer<T, F> {
-    /// Creates a new [`Defer`] with the specified variables captured.
+    /// Creates a new [`Defer`] with the specified captured variables.
     #[inline]
     pub(crate) const fn new(captured: T, drop_callback: F) -> Self {
         Self {
@@ -728,13 +728,13 @@ impl GarbageBag {
         }
     }
 
-    /// Returns `true` if the [`GarbageBag`] is empty.
+    /// Returns `true` if the [`GarbageBag`] contains no items.
     #[inline]
     const fn is_empty(&self) -> bool {
         self.prev.is_null() && self.current.is_null() && self.next.is_null()
     }
 
-    /// Pushes a pointer to the current queue.
+    /// Pushes a pointer onto the current queue.
     #[inline]
     fn push(&mut self, ptr: *mut Link) {
         unsafe {
@@ -743,7 +743,7 @@ impl GarbageBag {
         }
     }
 
-    /// Pops all the retired memory chunks from its queues.
+    /// Pops all retired memory chunks from its queues.
     #[inline]
     const fn pop_all(&mut self) -> [*mut Link; 3] {
         unsafe {
@@ -755,7 +755,7 @@ impl GarbageBag {
         }
     }
 
-    /// Rotates garbage queues.
+    /// Rotates the garbage queues.
     #[inline]
     const fn rotate(&mut self) -> (*mut Link, bool) {
         let link = self.next;
@@ -769,15 +769,16 @@ impl GarbageBag {
 }
 
 impl CollectorAnchor {
+    /// Allocates a new [`Collector`] instance.
     fn alloc(&self) -> NonNull<Collector> {
         let _: &CollectorAnchor = self;
         Collector::alloc()
     }
 
-    /// Tries to clean up the entire [`Collector`] chain if all are invalid.
+    /// Attempts to clean up the entire [`Collector`] chain if all entries are invalid.
     ///
-    /// Returns `false` if a new `Collector` was added to the chain or it found a `Collector` in a
-    /// valid state.
+    /// Returns `false` if a new `Collector` was added to the chain or if a `Collector` in a valid
+    /// state was found.
     fn cleanup_chain(this_ptr: *mut Collector) -> bool {
         let lock_result = Collector::lock_chain();
         let Ok(collector_head) = lock_result else {
@@ -834,6 +835,7 @@ impl CollectorAnchor {
 }
 
 impl Drop for CollectorAnchor {
+    /// Cleans up the local collector when dropped.
     #[inline]
     fn drop(&mut self) {
         unsafe {
@@ -878,8 +880,7 @@ impl Lock {
     }
 }
 
-/// Marks the head of a chain to indicate that there is a potentially unreachable `Collector` in the
-/// chain.
+/// Marks the head of the chain to indicate that there is a potentially unreachable `Collector`.
 fn mark_scan_enforced() {
     // `Tag::Second` indicates that there is a garbage `Collector`.
     let _result = GLOBAL_ROOT.head.fetch_update(

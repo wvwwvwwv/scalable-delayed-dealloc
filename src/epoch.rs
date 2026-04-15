@@ -1,20 +1,20 @@
-/// [`Epoch`] is a unit of time that dictates the lifetime of retired memory regions.
+/// [`Epoch`] represents a unit of time that governs the lifetime of retired memory regions.
 ///
-/// The global epoch rotates `64` [`Epoch`] values in a range of `[0..63]`, instead of monotonically
-/// increasing to reduce the memory footprint of the [`Epoch`] values.
+/// The global epoch cycles through `64` [`Epoch`] values in the range `[0..63]` instead of
+/// monotonically increasing, which reduces the memory footprint of [`Epoch`] values.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Epoch {
     value: u8,
 }
 
 impl Epoch {
-    /// Rotates `64` epoch values.
+    /// The number of epoch values the global epoch cycles through.
     pub(super) const NUM_EPOCHS: u8 = 64;
 
-    /// Returns a future [`Epoch`] when the current readers will not be present.
+    /// Returns a future [`Epoch`] by which the current readers will no longer be active.
     ///
-    /// The current [`Epoch`] may lag behind the global epoch value by `1`, therefore this method
-    /// returns an [`Epoch`] three epochs next to `self`.
+    /// Since the current [`Epoch`] may lag behind the global epoch value by `1`, this method
+    /// returns an [`Epoch`] three epochs ahead of `self`.
     ///
     /// # Examples
     ///
@@ -32,13 +32,13 @@ impl Epoch {
         self.next().next().next()
     }
 
-    /// Checks if the current [`Epoch`] is in the same generation as the given [`Epoch`].
+    /// Checks if the given [`Epoch`] is in the same generation as the current [`Epoch`].
     ///
-    /// This operation is not commutative, e.g., `a.in_same_generation(b)` is not the same as
-    /// `b.in_same_generation(a)`. This returns `true` if the other [`Epoch`] is either the same
-    /// with the current one, the next one, or the next one after that. The meaning of `false`
-    /// returned by this method is that a memory region retired in the current [`Epoch`] will no
-    /// longer be reachable in the other [`Epoch`].
+    /// This operation is not commutative; for example, `a.in_same_generation(b)` may return a
+    /// different result than `b.in_same_generation(a)`. This method returns `true` if the given
+    /// [`Epoch`] is the same as, the next after, or two epochs after the current one. When this
+    /// method returns `false`, it means that a memory region retired in the current [`Epoch`] will
+    /// no longer be reachable in the given [`Epoch`].
     ///
     /// # Examples
     ///
@@ -82,7 +82,7 @@ impl Epoch {
         }
     }
 
-    /// Returns the previous [`Epoch`] value.
+    /// Returns the previous [`Epoch`] value, wrapping around if necessary.
     ///
     /// # Examples
     ///

@@ -8,14 +8,14 @@ use super::{Guard, Ptr, RawPtr, Tag};
 
 /// [`Owned`] uniquely owns an instance.
 ///
-/// The instance is passed to the `EBR` garbage collector when the [`Owned`] is dropped.
+/// The instance is passed to the EBR garbage collector when the [`Owned`] is dropped.
 #[derive(Debug)]
 pub struct Owned<T> {
     ptr: NonNull<RefCounted<T>>,
 }
 
 impl<T: 'static> Owned<T> {
-    /// Creates a new instance of [`Owned`].
+    /// Creates a new [`Owned`].
     ///
     /// The type of the instance must be determined at compile-time, must not contain non-static
     /// references, and must not be a non-static reference since the instance can theoretically
@@ -383,7 +383,7 @@ impl<T> Drop for Owned<T> {
 
 unsafe impl<T: Send> Send for Owned<T> {}
 
-// `T` does not need to be `Send` since sending `T` is not possible only with `&Owned<T>`.
+// `T` does not need to be `Send` since sending `T` is not possible with only `&Owned<T>`.
 unsafe impl<T: Sync> Sync for Owned<T> {}
 
 impl<T: UnwindSafe> UnwindSafe for Owned<T> {}

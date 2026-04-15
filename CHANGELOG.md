@@ -3,7 +3,7 @@
 4.8.4
 
 * API update: add `AtomicRaw::update_tag_if`.
-* Update `Guard::has_garbage` doc.
+* Minor doc updates.
 
 4.8.3
 

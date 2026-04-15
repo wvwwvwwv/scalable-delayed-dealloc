@@ -75,7 +75,7 @@ impl<T> Shared<T> {
     /// ```compile_fail
     /// use sdd::Shared;
     ///
-    /// let shared: Shared<String> = Shared::new_with(String::from("hello"));
+    /// let shared: Shared<String> = Shared::new_checked(String::from("hello"));
     /// ```
     #[inline]
     pub fn new_checked(t: T) -> Self {

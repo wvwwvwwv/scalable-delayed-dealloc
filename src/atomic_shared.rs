@@ -11,7 +11,7 @@ use loom::sync::atomic::AtomicPtr;
 use super::ref_counted::{RefCounted, post_load_fence, safe_load_ordering, safe_store_ordering};
 use super::{Guard, Ptr, Shared, Tag};
 
-/// [`AtomicShared`] and [`Shared`] are smart pointers that retain shared ownership of an instance
+/// [`AtomicShared`] and [`Shared`] are smart pointers that provide shared ownership of an instance
 /// of type `T`.
 #[derive(Debug)]
 pub struct AtomicShared<T> {
@@ -24,11 +24,11 @@ pub type SharedPtrPair<'g, T> = (Option<Shared<T>>, Ptr<'g, T>);
 impl<T: 'static> AtomicShared<T> {
     /// Creates a new [`AtomicShared`] from an instance of `T`.
     ///
-    /// The type of the instance must be determined at compile-time, must not contain non-static
-    /// references, and must not be a non-static reference since the instance can theoretically
-    /// live as long as the process. For instance, `struct Disallowed<'l, T>(&'l T)` is not
-    /// allowed, because an instance of the type cannot outlive `'l` whereas the garbage collector
-    /// does not guarantee that the instance is dropped within `'l`.
+    /// The type of the instance must be determined at compile-time and must not contain non-static
+    /// references, as the instance can theoretically live as long as the process. For instance,
+    /// `struct Disallowed<'l, T>(&'l T)` is not allowed because an instance of that type cannot
+    /// outlive `'l`, whereas the garbage collector does not guarantee that the instance is dropped
+    /// within `'l`.
     ///
     /// # Examples
     ///
@@ -46,7 +46,11 @@ impl<T: 'static> AtomicShared<T> {
 }
 
 impl<T> AtomicShared<T> {
-    /// Creates a new [`AtomicShared`] from a [`Shared`] of `T`.
+    /// Converts a [`Shared`] instance into an [`AtomicShared`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the instance is being dropped.
     ///
     /// # Examples
     ///
@@ -66,7 +70,7 @@ impl<T> AtomicShared<T> {
         Self { ptr }
     }
 
-    /// Creates a new [`AtomicShared`] from a [`Shared`] of `T`.
+    /// Converts a [`Shared`] instance into an [`AtomicShared`] for loom testing.
     #[cfg(feature = "loom")]
     #[inline]
     #[must_use]
@@ -77,7 +81,7 @@ impl<T> AtomicShared<T> {
         Self { ptr }
     }
 
-    /// Creates a null [`AtomicShared`].
+    /// Creates a null [`AtomicShared`] that does not own any instance.
     ///
     /// # Examples
     ///
@@ -94,7 +98,7 @@ impl<T> AtomicShared<T> {
         Self { ptr }
     }
 
-    /// Creates a null [`AtomicShared`].
+    /// Creates a null [`AtomicShared`] that does not own any instance.
     #[cfg(feature = "loom")]
     #[inline]
     #[must_use]
@@ -122,7 +126,7 @@ impl<T> AtomicShared<T> {
         Tag::unset_tag(self.ptr.load(order)).is_null()
     }
 
-    /// Loads a pointer value from the [`AtomicShared`].
+    /// Loads a pointer value from the [`AtomicShared`] with the specified memory ordering.
     ///
     /// # Examples
     ///
@@ -144,7 +148,7 @@ impl<T> AtomicShared<T> {
         ptr
     }
 
-    /// Stores the given value into the [`AtomicShared`] and returns the original value.
+    /// Atomically stores the given value into the [`AtomicShared`], returning the previous value.
     ///
     /// # Examples
     ///
@@ -185,7 +189,7 @@ impl<T> AtomicShared<T> {
         (NonNull::new(prev_ptr).map(Shared::from), tag)
     }
 
-    /// Returns its [`Tag`].
+    /// Returns the current [`Tag`] of the [`AtomicShared`].
     ///
     /// # Examples
     ///
@@ -203,7 +207,7 @@ impl<T> AtomicShared<T> {
         Tag::into_tag(self.ptr.load(order))
     }
 
-    /// Sets a new [`Tag`] if the given condition is met.
+    /// Conditionally sets a new [`Tag`] if the provided condition is satisfied.
     ///
     /// Returns `true` if the new [`Tag`] has been successfully set.
     ///
@@ -242,13 +246,13 @@ impl<T> AtomicShared<T> {
             .is_ok()
     }
 
-    /// Stores `new` into the [`AtomicShared`] if the current value is the same as `current`.
+    /// Atomically stores `new` into the [`AtomicShared`] if the current value matches `current`.
     ///
-    /// Returns the previously held value and the updated [`Ptr`].
+    /// Returns the previously held value and the updated [`Ptr`] on success.
     ///
     /// # Errors
     ///
-    /// Returns `Err` with the supplied [`Shared`] and the current [`Ptr`].
+    /// Returns `Err` containing the supplied [`Shared`] and the current [`Ptr`] on failure.
     ///
     /// # Examples
     ///
@@ -312,15 +316,15 @@ impl<T> AtomicShared<T> {
         }
     }
 
-    /// Stores `new` into the [`AtomicShared`] if the current value is the same as `current`.
+    /// Atomically stores `new` into the [`AtomicShared`] if the current value matches `current`.
     ///
-    /// This method is allowed to spuriously fail even when the comparison succeeds.
+    /// This method may spuriously fail even when the comparison succeeds.
     ///
-    /// Returns the previously held value and the updated [`Ptr`].
+    /// Returns the previously held value and the updated [`Ptr`] on success.
     ///
     /// # Errors
     ///
-    /// Returns `Err` with the supplied [`Shared`] and the current [`Ptr`].
+    /// Returns `Err` containing the supplied [`Shared`] and the current [`Ptr`] on failure.
     ///
     /// # Examples
     ///
@@ -378,10 +382,9 @@ impl<T> AtomicShared<T> {
         }
     }
 
-    /// Clones `self` including tags.
+    /// Clones `self` including tags using the specified memory ordering.
     ///
-    /// If `self` is not supposed to be an `AtomicShared::null`, this will never return an
-    /// `AtomicShared::null`.
+    /// If `self` is not null, this will always return a non-null [`AtomicShared`].
     ///
     /// # Examples
     ///
@@ -403,9 +406,9 @@ impl<T> AtomicShared<T> {
             .map_or_else(Self::null, |s| Self::from(s))
     }
 
-    /// Tries to create a [`Shared`] out of `self`.
+    /// Attempts to create a [`Shared`] from `self` by acquiring a strong reference.
     ///
-    /// If `self` is not supposed to be an `AtomicShared::null`, this will never return `None`.
+    /// If `self` is not null, this will always succeed.
     ///
     /// # Examples
     ///
@@ -433,9 +436,9 @@ impl<T> AtomicShared<T> {
         None
     }
 
-    /// Converts `self` into a [`Shared`].
+    /// Consumes `self` and converts it into a [`Shared`] by releasing any remaining references.
     ///
-    /// Returns `None` if `self` did not hold a strong reference.
+    /// Returns `None` if `self` was null and did not hold a strong reference.
     ///
     /// # Examples
     ///
