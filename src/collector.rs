@@ -17,7 +17,6 @@ use saa::Lock;
 
 use super::arena;
 use super::link::Link;
-use super::private_collector::SharedGarbageBag;
 use super::{Epoch, Tag};
 
 /// [`Collector`] is a garbage collector that reclaims retired memory chunks in the thread.
@@ -39,7 +38,7 @@ pub(super) struct Collector {
     /// Number of retired memory chunks in private garbage bags.
     private_bag_len: AtomicUsize,
     /// Private garbage bags.
-    private_bags: HashMap<*const SharedGarbageBag, GarbageBag, BuildHasherDefault<PointerHasher>>,
+    private_bags: HashMap<usize, GarbageBag, BuildHasherDefault<PointerHasher>>,
     /// Lock for accessing private garbage bags.
     private_bag_lock: Lock,
     /// Pointer to the next [`Collector`].
@@ -283,41 +282,41 @@ impl Collector {
 
     /// Collects retired memory chunks into appropriate garbage bags.
     #[inline]
-    pub(super) fn collect(
+    pub(super) fn collect(this_ptr: NonNull<Collector>, ptr: *mut Link) {
+        unsafe {
+            (*this_ptr.as_ptr()).bag.push(ptr);
+            Self::set_has_garbage(this_ptr);
+        }
+    }
+
+    /// Collects retired memory chunks into appropriate garbage bags.
+    #[inline]
+    pub(super) fn collect_private(
         this_ptr: NonNull<Collector>,
-        ptr: *mut Link,
-        shared_garbage_bag: *const SharedGarbageBag,
+        head: *mut Link,
+        tail: *mut Link,
+        len: usize,
+        id: usize,
     ) {
         unsafe {
-            if shared_garbage_bag.is_null() {
-                (*this_ptr.as_ptr()).bag.push(ptr);
-            } else {
-                (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
-                let _lock_guard = Defer::new((), |()| {
-                    (*this_ptr.as_ptr()).private_bag_lock.release_lock();
-                });
-                let mut garbage_bag =
-                    match (*this_ptr.as_ptr()).private_bags.entry(shared_garbage_bag) {
-                        Entry::Vacant(vacant_entry) => vacant_entry.insert_entry(GarbageBag::new()),
-                        Entry::Occupied(occupied_entry) => occupied_entry,
-                    };
-                garbage_bag.get_mut().push(ptr);
-                let (head, tail, link_len) = (*shared_garbage_bag).export();
-                if !head.is_null() {
-                    (*tail).set_next_ptr(garbage_bag.get().current, Relaxed);
-                    garbage_bag.get_mut().current = head;
-                }
-                (*this_ptr.as_ptr())
-                    .private_bag_len
-                    .fetch_add(link_len + 1, Relaxed);
-            }
+            (*this_ptr.as_ptr()).private_bag_lock.lock_sync();
+            let _lock_guard = Defer::new((), |()| {
+                (*this_ptr.as_ptr()).private_bag_lock.release_lock();
+            });
+            let mut garbage_bag = match (*this_ptr.as_ptr()).private_bags.entry(id) {
+                Entry::Vacant(vacant_entry) => vacant_entry.insert_entry(GarbageBag::new()),
+                Entry::Occupied(occupied_entry) => occupied_entry,
+            };
+            (*tail).set_next_ptr(garbage_bag.get().current, Relaxed);
+            garbage_bag.get_mut().current = head;
+            (*this_ptr.as_ptr()).private_bag_len.fetch_add(len, Relaxed);
             Self::set_has_garbage(this_ptr);
         }
     }
 
     /// Purges retired memory chunks from the specified private garbage bag.
     #[inline]
-    pub(super) fn purge(this_ptr: NonNull<Collector>, shared_garbage_bag: *const SharedGarbageBag) {
+    pub(super) fn purge(this_ptr: NonNull<Collector>, id: usize) {
         unsafe {
             debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
 
@@ -328,9 +327,7 @@ impl Collector {
                 let lock_guard = Defer::new(current_ptr, |current_ptr| {
                     (*current_ptr).private_bag_lock.release_lock();
                 });
-                if let Some(mut garbage_bag) =
-                    (*current_ptr).private_bags.remove(&shared_garbage_bag)
-                {
+                if let Some(mut garbage_bag) = (*current_ptr).private_bags.remove(&id) {
                     (*current_ptr).private_bags.shrink_to_fit();
                     drop(lock_guard);
 
@@ -578,7 +575,6 @@ impl Collector {
                                 current_ptr
                                     .cast::<Link>()
                                     .map_addr(|addr| addr + offset_of!(Self, link)),
-                                null(),
                             );
                             current_ptr = next_ptr;
                             continue;
@@ -690,7 +686,7 @@ impl Hasher for PointerHasher {
 
     #[inline]
     fn write_usize(&mut self, addr: usize) {
-        self.0 = (addr / align_of::<SharedGarbageBag>()) as u64;
+        self.0 = (addr ^ (addr / align_of::<usize>()) ^ (addr / align_of::<usize>() * 2)) as u64;
     }
 
     #[inline]

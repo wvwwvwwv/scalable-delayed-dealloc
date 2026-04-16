@@ -1,7 +1,7 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::mem::offset_of;
 use std::ops::Deref;
-use std::ptr::{NonNull, null};
+use std::ptr::NonNull;
 use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed, Release};
 
 use super::collector::Collector;
@@ -168,7 +168,7 @@ impl<T> RefCounted<T> {
     /// Passes a pointer to [`RefCounted`] to the garbage collector.
     #[inline]
     pub(super) fn pass_to_collector(ptr: *mut Self) {
-        Collector::collect(Collector::current(), Self::link_ptr(ptr).cast_mut(), null());
+        Collector::collect(Collector::current(), Self::link_ptr(ptr).cast_mut());
     }
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.6
+
+* Optimize `PrivateCollector`.
+
 4.8.5
 
 * Minor doc updates.

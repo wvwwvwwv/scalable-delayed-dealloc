@@ -138,7 +138,7 @@ impl<T> Queue<T> {
         }
     }
 
-    /// Pushes an entry of `T` without checking the lifetime of `T`.
+    /// Pushes an instance of `T` without checking the lifetime of `T`.
     ///
     /// Returns a [`Shared`] holding a strong reference to the newly pushed entry.
     ///
@@ -167,7 +167,7 @@ impl<T> Queue<T> {
         }
     }
 
-    /// Pushes an entry of `T` if the newest entry satisfies the given condition without
+    /// Pushes an instance of `T` if the newest entry satisfies the given condition without
     /// checking the lifetime of `T`.
     ///
     /// # Errors
@@ -232,7 +232,7 @@ impl<T> Queue<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error containing the supplied value if the given condition is not met.
+    /// Returns an error containing the oldest entry if the given condition is not met.
     ///
     /// # Examples
     ///

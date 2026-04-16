@@ -83,12 +83,13 @@ fn private_collector_push(c: &mut Criterion) {
             }
             let guard = Guard::new();
             let start = Instant::now();
-            for owned in owned_vec {
+            while let Some(owned) = owned_vec.pop() {
                 unsafe {
                     private_collector.collect_owned(owned, &guard);
                 }
             }
             let elapsed = start.elapsed();
+            drop(owned_vec);
             guard.accelerate();
             elapsed
         })

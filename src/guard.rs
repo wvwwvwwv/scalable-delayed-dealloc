@@ -1,11 +1,10 @@
 use std::panic::{RefUnwindSafe, UnwindSafe};
-use std::ptr::{NonNull, null};
+use std::ptr::NonNull;
 
 use super::Epoch;
 use super::collector::Collector;
 use super::link::DeferredClosure;
 use super::link::Link;
-use super::private_collector::SharedGarbageBag;
 
 /// [`Guard`] allows the user to read [`AtomicOwned`](super::AtomicOwned),
 /// [`AtomicShared`](super::AtomicShared), and [`AtomicRaw`](super::AtomicRaw) while keeping the
@@ -172,17 +171,17 @@ impl Guard {
     /// ```
     #[inline]
     pub fn defer_execute<F: 'static + FnOnce()>(&self, f: F) {
-        Collector::collect(self.collector_ptr, DeferredClosure::alloc(f), null());
+        Collector::collect(self.collector_ptr, DeferredClosure::alloc(f));
     }
 
-    /// Collects a memory chunk into the thread-local garbage collector.
-    pub(super) fn collect(&self, ptr: *mut Link, shared_garbage_bag: *const SharedGarbageBag) {
-        Collector::collect(self.collector_ptr, ptr, shared_garbage_bag);
+    /// Collects memory chunks into the thread-local private garbage collector.
+    pub(super) fn collect_private(&self, head: *mut Link, tail: *mut Link, len: usize, id: usize) {
+        Collector::collect_private(self.collector_ptr, head, tail, len, id);
     }
 
     /// Purges all memory regions from the thread-local private garbage collector.
-    pub(super) fn purge(&self, shared_garbage_bag: *const SharedGarbageBag) {
-        Collector::purge(self.collector_ptr, shared_garbage_bag);
+    pub(super) fn purge(&self, id: usize) {
+        Collector::purge(self.collector_ptr, id);
     }
 }
 

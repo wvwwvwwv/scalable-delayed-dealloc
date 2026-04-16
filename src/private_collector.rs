@@ -1,9 +1,9 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::mem::forget;
 use std::panic::catch_unwind;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::sync::atomic::AtomicPtr;
-use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
 use super::collector::Collector;
 use super::link::Link;
@@ -23,18 +23,13 @@ use super::{Guard, Owned, Shared};
 /// instances may be dropped on an arbitrary thread. See [`collect_owned`](Self::collect_owned) and
 /// [`collect_shared`](Self::collect_shared) for more safety notes.
 pub struct PrivateCollector {
-    /// A [`SharedGarbageBag`] that is shared among multiple threads.
+    /// Identifier.
     ///
-    /// While the thread-local [`Collector`] handles most retirements, the [`SharedGarbageBag`] acts
-    /// as a secondary storage for memory chunks that failed to be collected locally, e.g., due to
-    /// memory allocation failure.
-    shared_garbage_bag: AtomicPtr<SharedGarbageBag>,
+    /// The memory address of the [`u8`] instance is used as its identifier.
+    id: AtomicPtr<u8>,
     /// Backup garbage bag in case heap allocation fails.
     backup_garbage_bag: AtomicPtr<Link>,
 }
-
-/// A lock-free, singly-linked list of [`Link`] used to temporarily hold retired memory chunks.
-pub(super) struct SharedGarbageBag(AtomicPtr<Link>);
 
 impl PrivateCollector {
     /// Creates a new [`PrivateCollector`].
@@ -50,7 +45,7 @@ impl PrivateCollector {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            shared_garbage_bag: AtomicPtr::new(null_mut()),
+            id: AtomicPtr::new(null_mut()),
             backup_garbage_bag: AtomicPtr::new(null_mut()),
         }
     }
@@ -127,101 +122,106 @@ impl PrivateCollector {
         }
     }
 
-    /// Pushes a [`Link`] into its [`SharedGarbageBag`].
+    /// Pushes a [`Link`] into the garbage collector.
     #[inline]
     fn push(&self, ptr: *mut Link, guard: &Guard) {
-        let mut shared_garbage_bag = self.shared_garbage_bag.load(Acquire).cast_const();
-        if shared_garbage_bag.is_null() {
-            shared_garbage_bag = self.alloc();
-        }
-        if !shared_garbage_bag.is_null()
-            && catch_unwind(|| guard.collect(ptr, shared_garbage_bag)).is_ok()
+        let (head, tail, len) = if self.backup_garbage_bag.load(Relaxed).is_null() {
+            (ptr, ptr, 1)
+        } else {
+            self.export_then_splice(ptr)
+        };
+        if catch_unwind(|| {
+            let id = self.id();
+            guard.collect_private(head, tail, len, id);
+        })
+        .is_ok()
         {
             return;
         }
-        self.fallback(ptr);
+        self.fallback(head, tail);
     }
 
-    /// Allocates a [`SharedGarbageBag`].
-    #[inline(never)]
-    fn alloc(&self) -> *const SharedGarbageBag {
-        let Ok(allocated) = catch_unwind(|| {
-            let shared_garbage_bag = self.shared_garbage_bag.load(Acquire);
-            if !shared_garbage_bag.is_null() {
-                return shared_garbage_bag;
-            }
-
-            #[allow(clippy::cast_ptr_alignment)]
-            let allocated =
-                unsafe { alloc(Layout::new::<SharedGarbageBag>()).cast::<SharedGarbageBag>() };
-            assert!(!allocated.is_null(), "Memory allocation failed");
-            unsafe {
-                allocated.write(SharedGarbageBag(AtomicPtr::new(null_mut())));
-            }
-
-            match self
-                .shared_garbage_bag
-                .compare_exchange(null_mut(), allocated, AcqRel, Acquire)
-            {
-                Ok(_) => allocated,
-                Err(actual) => {
-                    unsafe {
-                        dealloc(allocated.cast::<u8>(), Layout::new::<SharedGarbageBag>());
-                    }
-                    actual
-                }
-            }
-        }) else {
-            return null();
-        };
-
-        // Move any memory chunks stored in the backup garbage bag to the shared bag.
-        let head = self.backup_garbage_bag.swap(null_mut(), Acquire);
-        let mut tail = head;
-        if !tail.is_null() {
-            loop {
-                let next = unsafe { (*tail).next_ptr(Relaxed) };
-                if next.is_null() {
-                    break;
-                }
-                tail = next;
-            }
-            let result = unsafe {
-                (*allocated)
-                    .0
-                    .fetch_update(Release, Relaxed, |head_ptr| {
-                        (*tail).set_next_ptr(head_ptr, Relaxed);
-                        Some(head)
-                    })
-                    .is_ok()
-            };
-            debug_assert!(result);
+    /// Returns the identifier.
+    #[inline]
+    fn id(&self) -> usize {
+        let id = self.id.load(Relaxed);
+        if !id.is_null() {
+            return id.addr();
         }
-
-        allocated
+        self.alloc_id()
     }
 
-    /// Falls back to using a shared/backup garbage bag.
+    /// Allocates an identifier.
     #[cold]
     #[inline(never)]
-    fn fallback(&self, ptr: *mut Link) {
-        let shared_garbage_bag = self.shared_garbage_bag.load(Acquire);
-        let garbage_bag = if shared_garbage_bag.is_null() {
-            &self.backup_garbage_bag
-        } else {
-            unsafe { &(*shared_garbage_bag).0 }
-        };
-        let result = garbage_bag
-            .fetch_update(Release, Relaxed, |head_ptr| unsafe {
-                (*ptr).set_next_ptr(head_ptr, Relaxed);
-                Some(ptr)
+    fn alloc_id(&self) -> usize {
+        let allocated = unsafe { alloc(Layout::new::<u8>()) };
+        assert!(!allocated.is_null(), "Memory allocation failed");
+        unsafe {
+            allocated.write(0);
+        }
+
+        match self
+            .id
+            .compare_exchange(null_mut(), allocated, Release, Relaxed)
+        {
+            Ok(_) => allocated.addr(),
+            Err(actual) => {
+                unsafe {
+                    dealloc(allocated, Layout::new::<u8>());
+                }
+                actual.addr()
+            }
+        }
+    }
+
+    /// Falls back to using the backup garbage bag.
+    #[cold]
+    #[inline(never)]
+    fn fallback(&self, head: *mut Link, tail: *mut Link) {
+        let result = self
+            .backup_garbage_bag
+            .fetch_update(Release, Relaxed, |ptr| unsafe {
+                (*tail).set_next_ptr(ptr, Relaxed);
+                Some(head)
             })
             .is_ok();
         debug_assert!(result);
+    }
 
-        // Call `alloc` again in case a `SharedGarbageBag` was allocated right before pushing the
-        // pointer into the backup bag.
-        self.alloc();
+    /// Exports memory chunks in the backup garbage bag and splices the supplied pointer.
+    ///
+    /// Returns the head, tail, and length of the linked list.
+    #[cold]
+    #[inline(never)]
+    fn export_then_splice(&self, ptr: *mut Link) -> (*mut Link, *mut Link, usize) {
+        let Ok(head) = self
+            .backup_garbage_bag
+            .fetch_update(Relaxed, Acquire, |ptr| {
+                if ptr.is_null() {
+                    None
+                } else {
+                    Some(null_mut())
+                }
+            })
+        else {
+            return (ptr, ptr, 1);
+        };
+
+        let mut tail = head;
+        let mut link_len = 2;
+        loop {
+            let next = unsafe { (*tail).next_ptr(Relaxed) };
+            if next.is_null() {
+                break;
+            }
+            link_len += 1;
+            tail = next;
+        }
+        unsafe {
+            (*tail).set_next_ptr(ptr, Relaxed);
+            (head, ptr, link_len)
+        }
     }
 }
 
@@ -235,50 +235,15 @@ impl Default for PrivateCollector {
 impl Drop for PrivateCollector {
     #[inline]
     fn drop(&mut self) {
-        let shared_garbage_bag = self.shared_garbage_bag.swap(null_mut(), Acquire);
-        if !shared_garbage_bag.is_null() {
+        let id = self.id.swap(null_mut(), Acquire);
+        if !id.is_null() {
             let guard = Guard::new();
-            guard.purge(shared_garbage_bag);
-            let link = unsafe { (*shared_garbage_bag).0.swap(null_mut(), Acquire) };
-            Collector::dealloc(link);
+            guard.purge(id.addr());
             unsafe {
-                shared_garbage_bag.drop_in_place();
-                dealloc(
-                    shared_garbage_bag.cast::<u8>(),
-                    Layout::new::<SharedGarbageBag>(),
-                );
+                dealloc(id, Layout::new::<u8>());
             }
         }
         let link = self.backup_garbage_bag.swap(null_mut(), Acquire);
         Collector::dealloc(link);
-    }
-}
-
-impl SharedGarbageBag {
-    /// Exports memory chunks.
-    ///
-    /// Returns the head, tail, and length of the linked list.
-    #[inline]
-    pub(super) fn export(&self) -> (*mut Link, *mut Link, usize) {
-        let Ok(head) = self.0.fetch_update(Relaxed, Acquire, |ptr| {
-            if ptr.is_null() {
-                None
-            } else {
-                Some(null_mut())
-            }
-        }) else {
-            return (null_mut(), null_mut(), 0);
-        };
-        let mut tail = head;
-        let mut link_len = 1;
-        loop {
-            let next = unsafe { (*tail).next_ptr(Relaxed) };
-            if next.is_null() {
-                break;
-            }
-            link_len += 1;
-            tail = next;
-        }
-        (head, tail, link_len)
     }
 }

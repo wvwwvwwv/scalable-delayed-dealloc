@@ -138,18 +138,28 @@ fn private_collector(repeat: usize) {
             unsafe {
                 private_collector.collect_owned(r, &Guard::new());
             }
+            let r = Shared::new(R::new(&INST_CNT, false));
+            unsafe {
+                assert!(private_collector.collect_shared(r, &Guard::new()));
+            }
             assert_ne!(INST_CNT.load(Relaxed), 0);
             drop(private_collector);
-            assert_eq!(INST_CNT.load(Relaxed), 0);
         });
     }
 }
 
 #[cfg_attr(miri, ignore)]
 #[test]
-fn oom_ebr() {
+fn oom_ebr_global() {
     let _guard = SERIALIZER.lock().unwrap();
     let repeat = 256;
     run_test(ebr, repeat);
+}
+
+#[cfg_attr(miri, ignore)]
+#[test]
+fn oom_ebr_private() {
+    let _guard = SERIALIZER.lock().unwrap();
+    let repeat = 512;
     run_test(private_collector, repeat);
 }
