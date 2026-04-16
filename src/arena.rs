@@ -35,7 +35,7 @@ pub(super) fn acquire() -> *mut Collector {
                     }
                 }
                 let collector = &mut (*ptr).0[acquired_slot as usize];
-                collector.init(u8::try_from(arena_slot).unwrap_or(u8::MAX));
+                collector.reset(u8::try_from(arena_slot).unwrap_or(u8::MAX));
                 return collector;
             }
         }

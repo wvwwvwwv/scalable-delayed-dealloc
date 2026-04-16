@@ -4,7 +4,7 @@ use std::ptr;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering;
 
-/// [`Link`] defines basic linked list operations.
+/// [`Link`] is an intrusive linked list of memory chunks.
 pub(super) struct Link {
     /// Next [`Link`] pointer or reference counter.
     next_or_ref: AtomicPtr<()>,

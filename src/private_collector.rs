@@ -22,6 +22,7 @@ use super::{Guard, Owned, Shared};
 /// Using [`PrivateCollector`] for types that do not implement [`Send`] is unsafe, as their
 /// instances may be dropped on an arbitrary thread. See [`collect_owned`](Self::collect_owned) and
 /// [`collect_shared`](Self::collect_shared) for more safety notes.
+#[derive(Debug)]
 pub struct PrivateCollector {
     /// Identifier.
     ///
@@ -134,43 +135,43 @@ impl PrivateCollector {
             let id = self.id();
             guard.collect_private(head, tail, len, id);
         })
-        .is_ok()
+        .is_err()
         {
-            return;
+            self.fallback(head, tail);
         }
-        self.fallback(head, tail);
     }
 
     /// Returns the identifier.
     #[inline]
     fn id(&self) -> usize {
         let id = self.id.load(Relaxed);
-        if !id.is_null() {
-            return id.addr();
+        if id.is_null() {
+            self.alloc_id()
+        } else {
+            id.addr()
         }
-        self.alloc_id()
     }
 
     /// Allocates an identifier.
     #[cold]
     #[inline(never)]
     fn alloc_id(&self) -> usize {
-        let allocated = unsafe { alloc(Layout::new::<u8>()) };
-        assert!(!allocated.is_null(), "Memory allocation failed");
+        let new_id = unsafe { alloc(Layout::new::<u8>()) };
+        assert!(!new_id.is_null(), "Memory allocation failed");
         unsafe {
-            allocated.write(0);
+            new_id.write(0);
         }
 
         match self
             .id
-            .compare_exchange(null_mut(), allocated, Release, Relaxed)
+            .compare_exchange(null_mut(), new_id, Release, Relaxed)
         {
-            Ok(_) => allocated.addr(),
-            Err(actual) => {
+            Ok(_) => new_id.addr(),
+            Err(id) => {
                 unsafe {
-                    dealloc(allocated, Layout::new::<u8>());
+                    dealloc(new_id, Layout::new::<u8>());
                 }
-                actual.addr()
+                id.addr()
             }
         }
     }

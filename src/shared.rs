@@ -17,11 +17,10 @@ pub struct Shared<T> {
 impl<T: 'static> Shared<T> {
     /// Creates a new [`Shared`].
     ///
-    /// The type of the instance must be determined at compile-time, must not contain non-static
-    /// references, and must not be a non-static reference since the instance can theoretically
-    /// survive the process. For instance, `struct Disallowed<'l, T>(&'l T)` is not allowed,
-    /// because an instance of the type cannot outlive `'l` whereas the garbage collector does not
-    /// guarantee that the instance is dropped within `'l`.
+    /// The type of the instance must be determined at compile-time and must not contain non-static
+    /// references, as the instance can theoretically live as long as the process. For instance,
+    /// `struct Disallowed<'l, T>(&'l T)` is not safe if it implements [`Drop`] because [`drop`] can
+    /// be run after `'l`.
     ///
     /// # Examples
     ///

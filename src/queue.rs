@@ -16,8 +16,6 @@ pub struct Queue<T> {
 }
 
 /// An iterator over the entries of a [`Queue`].
-///
-/// [`Iter`] reads the oldest entry first.
 pub struct Iter<'g, T> {
     current: Ptr<'g, LinkedEntry<T>>,
     guard: &'g Guard,

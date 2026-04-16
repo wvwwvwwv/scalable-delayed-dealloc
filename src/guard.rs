@@ -113,7 +113,7 @@ impl Guard {
     /// ```
     #[inline]
     #[must_use]
-    pub fn has_garbage(&self) -> bool {
+    pub const fn has_garbage(&self) -> bool {
         Collector::has_garbage(self.collector_ptr)
     }
 

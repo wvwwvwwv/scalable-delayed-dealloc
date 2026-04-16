@@ -14,8 +14,6 @@ pub struct Stack<T> {
 }
 
 /// An iterator over the entries of a [`Stack`].
-///
-/// [`Iter`] reads the newest entry first.
 pub struct Iter<'g, T> {
     current: Ptr<'g, LinkedEntry<T>>,
     guard: &'g Guard,
