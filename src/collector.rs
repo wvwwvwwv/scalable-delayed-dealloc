@@ -56,7 +56,7 @@ pub(super) struct CollectorRoot {
     head: AtomicPtr<Collector>,
 }
 
-/// [`Hasher`] for [`SharedGarbageBag`] pointers.
+/// [`Hasher`] for pointer values.
 #[derive(Default)]
 struct PointerHasher(u64);
 
