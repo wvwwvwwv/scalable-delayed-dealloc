@@ -2,7 +2,7 @@
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::ptr::null_mut;
-use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
 use super::collector::Collector;
@@ -61,10 +61,10 @@ pub(super) fn release(ptr: *mut Collector) {
         }
     } else {
         let arena_slot = &GLOBAL_COLLECTOR_ARENA.0[slot as usize];
-        let collector_arena = GLOBAL_COLLECTOR_ARENA.1[slot as usize].load(Acquire);
-        let collector_slot = (ptr.addr() - collector_arena.addr()) / size_of::<Collector>();
+        let collector_arena_addr = GLOBAL_COLLECTOR_ARENA.1[slot as usize].load(Relaxed).addr();
+        let collector_slot = (ptr.addr() - collector_arena_addr) / size_of::<Collector>();
         if arena_slot.release_slot(collector_slot) {
-            let ptr = GLOBAL_COLLECTOR_ARENA.1[slot as usize].swap(null_mut(), AcqRel);
+            let ptr = GLOBAL_COLLECTOR_ARENA.1[slot as usize].swap(null_mut(), Release);
             arena_slot.reset();
             unsafe {
                 ptr.drop_in_place();
