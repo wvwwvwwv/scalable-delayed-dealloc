@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.7
+
+* Update dependencies.
+
 4.8.6
 
 * Optimize `PrivateCollector`.
