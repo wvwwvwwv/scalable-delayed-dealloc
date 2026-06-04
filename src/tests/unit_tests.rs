@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::collector::Collector;
 use crate::link::Link;
 use crate::{
-    AtomicOwned, AtomicRaw, AtomicShared, Bag, Guard, Owned, PrivateCollector, Ptr, Queue, RawPtr,
-    Shared, Stack, Tag, bag,
+    AtomicOwned, AtomicRaw, AtomicShared, Bag, Epoch, Guard, Owned, PrivateCollector, Ptr, Queue,
+    RawPtr, Shared, Stack, Tag, bag,
 };
 
 static_assertions::assert_eq_size!(Collector, [u64; 16]);
@@ -180,13 +180,13 @@ fn sendable() {
 
 #[test]
 fn accelerate() {
-    let current_epoch = Guard::new().epoch();
+    let current_epoch = Epoch::now();
     let target_epoch = current_epoch.next().next().next().next().next();
 
     let thread = thread::spawn(move || {
         loop {
             let guard = Guard::new();
-            if guard.epoch() == target_epoch {
+            if Epoch::now() == target_epoch {
                 break;
             }
             guard.accelerate();
@@ -195,7 +195,7 @@ fn accelerate() {
     });
     loop {
         let guard = Guard::new();
-        if guard.epoch() == target_epoch {
+        if Epoch::now() == target_epoch {
             break;
         }
         guard.accelerate();

@@ -1,3 +1,5 @@
+use super::collector::Collector;
+
 /// [`Epoch`] represents a unit of time that governs the lifetime of retired memory regions.
 ///
 /// The global epoch cycles through `64` [`Epoch`] values in the range `[0..63]` instead of
@@ -10,6 +12,65 @@ pub struct Epoch {
 impl Epoch {
     /// The number of epoch values the global epoch cycles through.
     pub(super) const NUM_EPOCHS: u8 = 64;
+
+    /// Returns the epoch currently witnessed by the thread.
+    ///
+    /// This method can be used to determine whether a retired memory region is potentially
+    /// reachable. A memory region retired in a witnessed [`Epoch`] can be deallocated only after
+    /// the thread has observed three subsequent epochs. For instance, if the witnessed epoch
+    /// value is `1` while the global epoch is `2`, and an instance is retired in the same thread,
+    /// that instance can be dropped when the thread witnesses epoch `4`, which is three epochs
+    /// away from `1`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::{Epoch, Guard, Owned};
+    /// use std::sync::atomic::AtomicBool;
+    /// use std::sync::atomic::Ordering::Relaxed;
+    ///
+    /// static DROPPED: AtomicBool = AtomicBool::new(false);
+    ///
+    /// struct D(&'static AtomicBool);
+    ///
+    /// impl Drop for D {
+    ///     fn drop(&mut self) {
+    ///         self.0.store(true, Relaxed);
+    ///     }
+    /// }
+    ///
+    /// let owned = Owned::new(D(&DROPPED));
+    ///
+    /// let epoch_before = Epoch::now();
+    ///
+    /// drop(owned);
+    /// assert!(!DROPPED.load(Relaxed));
+    ///
+    /// while Epoch::now() == epoch_before {
+    ///     Guard::new().accelerate();
+    ///     assert!(!DROPPED.load(Relaxed));
+    /// }
+    ///
+    /// while Epoch::now() == epoch_before.next() {
+    ///     Guard::new().accelerate();
+    ///     assert!(!DROPPED.load(Relaxed));
+    /// }
+    ///
+    /// while Epoch::now() == epoch_before.next().next() {
+    ///     Guard::new().accelerate();
+    ///     assert!(!DROPPED.load(Relaxed));
+    /// }
+    ///
+    /// let guard = Guard::new();
+    /// drop(guard);
+    /// assert!(DROPPED.load(Relaxed));
+    /// assert_eq!(Epoch::now(), epoch_before.next().next().next());
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn now() -> Epoch {
+        Collector::current_epoch()
+    }
 
     /// Returns a future [`Epoch`] by which the current readers will no longer be active.
     ///

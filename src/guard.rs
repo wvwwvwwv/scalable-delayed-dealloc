@@ -1,7 +1,6 @@
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 
-use super::Epoch;
 use super::collector::Collector;
 use super::link::DeferredClosure;
 use super::link::Link;
@@ -38,60 +37,6 @@ impl Guard {
         let collector_ptr = Collector::current();
         Collector::new_guard(collector_ptr);
         Self { collector_ptr }
-    }
-
-    /// Returns the epoch currently witnessed by the thread.
-    ///
-    /// This method can be used to determine whether a retired memory region is potentially
-    /// reachable. A memory region retired in a witnessed [`Epoch`] can be deallocated only after
-    /// the thread has observed three subsequent epochs. For instance, if the witnessed epoch
-    /// value is `1` while the global epoch is `2`, and an instance is retired in the same thread,
-    /// that instance can be dropped when the thread witnesses epoch `4`, which is three epochs
-    /// away from `1`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use sdd::{Guard, Owned};
-    /// use std::sync::atomic::AtomicBool;
-    /// use std::sync::atomic::Ordering::Relaxed;
-    ///
-    /// static DROPPED: AtomicBool = AtomicBool::new(false);
-    ///
-    /// struct D(&'static AtomicBool);
-    ///
-    /// impl Drop for D {
-    ///     fn drop(&mut self) {
-    ///         self.0.store(true, Relaxed);
-    ///     }
-    /// }
-    ///
-    /// let owned = Owned::new(D(&DROPPED));
-    ///
-    /// let epoch_before = Guard::new().epoch();
-    ///
-    /// drop(owned);
-    /// assert!(!DROPPED.load(Relaxed));
-    ///
-    /// while Guard::new().epoch() == epoch_before {
-    ///     assert!(!DROPPED.load(Relaxed));
-    /// }
-    ///
-    /// while Guard::new().epoch() == epoch_before.next() {
-    ///     assert!(!DROPPED.load(Relaxed));
-    /// }
-    ///
-    /// while Guard::new().epoch() == epoch_before.next().next() {
-    ///     assert!(!DROPPED.load(Relaxed));
-    /// }
-    ///
-    /// assert!(DROPPED.load(Relaxed));
-    /// assert_eq!(Guard::new().epoch(), epoch_before.next().next().next());
-    /// ```
-    #[inline]
-    #[must_use]
-    pub fn epoch(&self) -> Epoch {
-        Collector::current_epoch()
     }
 
     /// Returns `true` if the thread-local garbage collector may contain garbage.
@@ -140,16 +85,16 @@ impl Guard {
     /// # Examples
     ///
     /// ```
-    /// use sdd::Guard;
+    /// use sdd::{Epoch, Guard};
     ///
     /// let guard = Guard::new();
     ///
-    /// let epoch = guard.epoch();
+    /// let epoch = Epoch::now();
     /// guard.accelerate();
     ///
     /// drop(guard);
     ///
-    /// assert_ne!(epoch, Guard::new().epoch());
+    /// assert_ne!(epoch, Epoch::now());
     /// ```
     #[inline]
     pub const fn accelerate(&self) {
