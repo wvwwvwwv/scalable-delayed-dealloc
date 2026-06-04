@@ -1,9 +1,5 @@
 # Changelog
 
-4.9.0
-
-* Remove `Guard::epoch` and add `Epoch::now`; they are semantically the same, but `Epoch::now` does not require a `Guard`.
-
 4.8.7
 
 * Update dependencies.
