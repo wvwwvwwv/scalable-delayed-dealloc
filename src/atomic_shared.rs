@@ -485,7 +485,8 @@ impl<T> Drop for AtomicShared<T> {
     }
 }
 
-unsafe impl<T: Send> Send for AtomicShared<T> {}
+// `T` needs to be `Sync` since sending `AtomicShared<T>` is analogous to sending `&T`.
+unsafe impl<T: Send + Sync> Send for AtomicShared<T> {}
 
 unsafe impl<T: Send + Sync> Sync for AtomicShared<T> {}
 

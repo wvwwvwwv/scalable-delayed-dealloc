@@ -395,7 +395,8 @@ impl<'g, T> TryFrom<Ptr<'g, T>> for Shared<T> {
     }
 }
 
-unsafe impl<T: Send> Send for Shared<T> {}
+// `T` needs to be `Sync` since sending `Shared<T>` is analogous to sending `&T`.
+unsafe impl<T: Send + Sync> Send for Shared<T> {}
 
 unsafe impl<T: Send + Sync> Sync for Shared<T> {}
 
