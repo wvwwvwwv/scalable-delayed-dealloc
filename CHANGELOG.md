@@ -1,11 +1,8 @@
 # Changelog
 
-4.8.8
-
-* Fix [`#14`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/14): unsound `Sync` bounds in `AtomicShared` and `Shared`.
-
 4.8.7
 
+* Fix [`#14`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/14): unsound `Sync` bounds in `AtomicShared` and `Shared`.
 * Update dependencies.
 
 4.8.6
