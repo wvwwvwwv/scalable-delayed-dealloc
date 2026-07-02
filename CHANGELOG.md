@@ -2,11 +2,11 @@
 
 4.8.8
 
-* Fix [`#14`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/14): unsound `Sync` bounds in `AtomicOwned` and `Owned`.
+* Fix [`#14`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/14): unsound `Send` implementation of `AtomicOwned` and `Owned`.
  
 4.8.7
 
-* Fix [`#14`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/14): unsound `Sync` bounds in `AtomicShared` and `Shared`.
+* Fix [`#14`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/14): unsound `Send` implementation of `AtomicShared` and `Shared`.
 * Update dependencies.
 
 4.8.6
