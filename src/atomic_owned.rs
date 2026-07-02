@@ -415,7 +415,8 @@ impl<T> Drop for AtomicOwned<T> {
     }
 }
 
-unsafe impl<T: Send> Send for AtomicOwned<T> {}
+// `T` needs to be `Sync` since sending `AtomicOwned<T>` is analogous to sending `&T`.
+unsafe impl<T: Send + Sync> Send for AtomicOwned<T> {}
 
 unsafe impl<T: Send + Sync> Sync for AtomicOwned<T> {}
 

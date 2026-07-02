@@ -380,7 +380,8 @@ impl<T> Drop for Owned<T> {
     }
 }
 
-unsafe impl<T: Send> Send for Owned<T> {}
+// `T` needs to be `Sync` since sending `Owned<T>` is analogous to sending `&T`.
+unsafe impl<T: Send + Sync> Send for Owned<T> {}
 
 // `T` does not need to be `Send` since sending `T` is not possible with only `&Owned<T>`.
 unsafe impl<T: Sync> Sync for Owned<T> {}
