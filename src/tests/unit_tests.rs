@@ -705,7 +705,7 @@ fn atomic_shared_parallel() {
                     &guard,
                 ) {
                     if let Some(shared) = passed {
-                        assert!(*shared == "How can I help you?");
+                        assert_eq!(*shared, "How can I help you?");
                     }
                     ptr = current;
                     if let Some(str_ref) = ptr.as_ref() {
@@ -764,7 +764,7 @@ fn atomic_shared_clone() {
                     );
                     assert!(old.is_some());
                     if let Some(shared) = old {
-                        assert!(*shared == "How are you?");
+                        assert_eq!(*shared, "How are you?");
                     }
                 } else {
                     let (shared_clone, _) = (*atomic_shared)
@@ -772,12 +772,12 @@ fn atomic_shared_clone() {
                         .swap((None, Tag::First), Release);
                     assert!(shared_clone.is_some());
                     if let Some(shared) = shared_clone {
-                        assert!(*shared == "How are you?");
+                        assert_eq!(*shared, "How are you?");
                     }
                     let shared_clone = atomic_shared.get_shared(Acquire, &Guard::new());
                     assert!(shared_clone.is_some());
                     if let Some(shared) = shared_clone {
-                        assert!(*shared == "How are you?");
+                        assert_eq!(*shared, "How are you?");
                     }
                 }
             }
