@@ -220,6 +220,7 @@ impl<T> AtomicRaw<T> {
         set_order: Ordering,
         fetch_order: Ordering,
     ) -> bool {
+        #[allow(deprecated)]
         self.ptr
             .fetch_update(
                 set_order,
@@ -277,6 +278,7 @@ impl<T> AtomicRaw<T> {
         mut f: F,
         _guard: &'g Guard,
     ) -> Result<RawPtr<'g, T>, RawPtr<'g, T>> {
+        #[allow(deprecated)]
         self.ptr
             .fetch_update(
                 set_order,

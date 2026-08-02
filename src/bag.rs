@@ -477,6 +477,7 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
                             unsafe {
                                 (*self.storage.get())[index].as_mut_ptr().write(val);
                             }
+                            #[allow(deprecated)]
                             let result = self.metadata.fetch_update(Release, Relaxed, |m| {
                                 debug_assert_ne!(m & (1_usize << index), 0);
                                 debug_assert_eq!(m & (1_usize << (index + ARRAY_LEN)), 0);
@@ -538,6 +539,7 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
                             // Now the desired slot is owned by the thread.
                             let inst = unsafe { (*self.storage.get())[index].as_ptr().read() };
                             let mut empty = false;
+                            #[allow(deprecated)]
                             let result = self.metadata.fetch_update(Release, Relaxed, |m| {
                                 debug_assert_ne!(m & (1_usize << index), 0);
                                 debug_assert_ne!(m & (1_usize << (index + ARRAY_LEN)), 0);

@@ -180,6 +180,7 @@ impl PrivateCollector {
     #[cold]
     #[inline(never)]
     fn fallback(&self, head: *mut Link, tail: *mut Link) {
+        #[allow(deprecated)]
         let result = self
             .backup_garbage_bag
             .fetch_update(Release, Relaxed, |ptr| unsafe {
@@ -196,6 +197,7 @@ impl PrivateCollector {
     #[cold]
     #[inline(never)]
     fn export_then_splice(&self, ptr: *mut Link) -> (*mut Link, *mut Link, usize) {
+        #[allow(deprecated)]
         let Ok(head) = self
             .backup_garbage_bag
             .fetch_update(Relaxed, Acquire, |ptr| {

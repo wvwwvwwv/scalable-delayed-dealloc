@@ -88,6 +88,7 @@ impl Bitmap {
     #[inline]
     fn acquire_slot(&self) -> u8 {
         let mut free_slot = 0;
+        #[allow(deprecated)]
         if self
             .0
             .fetch_update(
@@ -118,6 +119,7 @@ impl Bitmap {
     fn release_slot(&self, slot: usize) -> bool {
         debug_assert!(slot < usize::BITS as usize);
         let mut is_empty = false;
+        #[allow(deprecated)]
         let _result: bool = self
             .0
             .fetch_update(

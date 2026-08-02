@@ -229,6 +229,7 @@ impl<T> AtomicShared<T> {
         set_order: Ordering,
         fetch_order: Ordering,
     ) -> bool {
+        #[allow(deprecated)]
         self.ptr
             .fetch_update(
                 set_order,

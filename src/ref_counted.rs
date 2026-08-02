@@ -55,6 +55,7 @@ impl<T> RefCounted<T> {
     /// state of the pointer.
     #[inline]
     pub(super) fn try_add_ref(&self, order: Ordering) -> bool {
+        #[allow(deprecated)]
         self.link
             .ref_cnt()
             .fetch_update(

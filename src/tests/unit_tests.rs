@@ -345,6 +345,7 @@ fn atomic_owned() {
     }
 }
 
+#[allow(deprecated)]
 #[test]
 fn atomic_raw() {
     static DESTROYED: AtomicBool = AtomicBool::new(false);

@@ -537,6 +537,7 @@ impl Collector {
                     if (*current_ptr).private_bag_len.load(Relaxed) == 0 {
                         // The `Collector` can be collected.
                         let result = if prev_ptr.is_null() {
+                            #[allow(deprecated)]
                             GLOBAL_ROOT
                                 .head
                                 .fetch_update(Release, Acquire, |p| {
@@ -609,6 +610,7 @@ impl Collector {
     /// Acquires the lock on the collector chain.
     #[inline]
     fn lock_chain() -> Result<*mut Self, *mut Self> {
+        #[allow(deprecated)]
         GLOBAL_ROOT
             .head
             .fetch_update(Acquire, Acquire, |p| {
@@ -626,6 +628,7 @@ impl Collector {
     #[inline]
     fn unlock_chain() {
         loop {
+            #[allow(deprecated)]
             let result = GLOBAL_ROOT.head.fetch_update(Release, Relaxed, |p| {
                 let tag = Tag::into_tag(p);
                 debug_assert!(tag == Tag::First || tag == Tag::Both);
@@ -770,6 +773,7 @@ impl CollectorAnchor {
 
             // `fn purge` is always called with an active `Collector`, therefore `fn purge` is not
             // affected.
+            #[allow(deprecated)]
             let result = GLOBAL_ROOT.head.fetch_update(Release, Relaxed, |p| {
                 if Tag::unset_tag(p) == collector_head {
                     let tag = Tag::into_tag(p);
@@ -848,6 +852,7 @@ impl Lock {
 /// Marks the head of the chain to indicate that there is a potentially unreachable `Collector`.
 fn mark_scan_enforced() {
     // `Tag::Second` indicates that there is a garbage `Collector`.
+    #[allow(deprecated)]
     let _result = GLOBAL_ROOT.head.fetch_update(Release, Relaxed, |p| {
         let new_tag = match Tag::into_tag(p) {
             Tag::None => Tag::Second,
