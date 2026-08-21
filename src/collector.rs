@@ -817,7 +817,7 @@ impl Drop for CollectorAnchor {
                 if Self::cleanup_chain(*local_ptr) {
                     // This can be executed on process termination without proper synchronization
                     // through the global epoch: execute a `SeqCst` memory fence.
-                    fence(SeqCst);
+                    std::sync::atomic::fence(SeqCst); // This cannot be a `loom` fence.
                     if Collector::clear::<true>(*local_ptr) {
                         let this_ptr = *local_ptr;
                         *local_ptr = null_mut();
