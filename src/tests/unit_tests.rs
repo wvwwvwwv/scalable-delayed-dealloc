@@ -164,6 +164,17 @@ fn owned() {
 }
 
 #[test]
+fn release_shutdown() {
+    let shared = Shared::new(false);
+    let shared_clone = shared.clone();
+    let thread = thread::spawn(move || {
+        let _released = shared_clone.release();
+    });
+    let _released = shared.release();
+    thread.join().unwrap();
+}
+
+#[test]
 fn sendable() {
     static DESTROYED: AtomicBool = AtomicBool::new(false);
 

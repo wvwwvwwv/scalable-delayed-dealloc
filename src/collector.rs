@@ -815,6 +815,10 @@ impl Drop for CollectorAnchor {
                 }
 
                 if Self::cleanup_chain(*local_ptr) {
+                    // This can be executed when exiting a process, therefore, memory can be
+                    // reclaimed before proper synchronization through the global epoch: execute a
+                    // `SeqCst` memory fence.
+                    fence(SeqCst);
                     if Collector::clear::<true>(*local_ptr) {
                         let this_ptr = *local_ptr;
                         *local_ptr = null_mut();

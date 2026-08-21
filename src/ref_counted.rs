@@ -127,14 +127,15 @@ impl<T> RefCounted<T> {
     #[inline]
     pub(super) fn drop_ref(&self) -> bool {
         // It does not have to be a load-acquire as everything's synchronized via the global
-        // epoch.
+        // epoch; `Release` is still needed to avoid a data race when exiting a process, because
+        // memory can be reclaimed before properly synchronized through the global epoch.
         let mut current = self.link.ref_cnt().load(Relaxed);
         loop {
             debug_assert_ne!(current.addr(), 0);
             match self.link.ref_cnt().compare_exchange_weak(
                 current,
                 current.map_addr(|addr| addr.saturating_sub(2)),
-                Relaxed,
+                Release,
                 Relaxed,
             ) {
                 Ok(_) => break,
