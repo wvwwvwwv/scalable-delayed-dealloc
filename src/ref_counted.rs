@@ -126,9 +126,9 @@ impl<T> RefCounted<T> {
     /// Returns `true` if the last reference was dropped.
     #[inline]
     pub(super) fn drop_ref(&self) -> bool {
-        // It does not have to be a load-acquire as everything's synchronized via the global
-        // epoch; `Release` is still needed to avoid a data race when exiting a process, because
-        // memory can be reclaimed before properly synchronized through the global epoch.
+        // It does not have to be a load-acquire as the state is synchronized via the global epoch;
+        // `Release` is still needed to avoid a data race on process termination, because memory can
+        // be reclaimed without properly synchronized through the global epoch.
         let mut current = self.link.ref_cnt().load(Relaxed);
         loop {
             debug_assert_ne!(current.addr(), 0);

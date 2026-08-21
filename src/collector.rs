@@ -18,7 +18,7 @@ use super::arena;
 use super::link::Link;
 use super::{Epoch, Tag};
 
-/// [`Collector`] is a garbage collector that reclaims retired memory chunks in the thread.
+/// [`Collector`] is a garbage collector that reclaims retired memory chunks in the thread
 /// when they are globally unreachable.
 #[repr(align(128))]
 pub(super) struct Collector {
@@ -165,8 +165,8 @@ impl Collector {
                 );
                 (*this_ptr.as_ptr()).num_readers = 1;
 
-                // The epoch value can be any number between the last time a guard was created in
-                // the thread and the most recent value of `GLOBAL_ROOT.epoch`.
+                // The epoch value may be any value from the last guard creation in this thread
+                // to the most recent value of `GLOBAL_ROOT.epoch`.
                 let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
 
                 // Every epoch update, pointer loading, memory retirement, and memory reclamation
@@ -250,7 +250,7 @@ impl Collector {
     /// Returns the current global epoch value.
     #[inline]
     pub(super) fn current_epoch() -> Epoch {
-        // It is called by an active `Guard` therefore it is after a `SeqCst` memory barrier. Each
+        // It is called by an active `Guard`, therefore it is after a `SeqCst` memory barrier. Each
         // epoch update is preceded by another `SeqCst` memory barrier, therefore those two events
         // are globally ordered. If the `SeqCst` event during the `Guard` creation happened before
         // the other `SeqCst` event, this will either load the last previous epoch value, or the
@@ -529,8 +529,8 @@ impl Collector {
                     continue;
                 }
 
-                // `Acquire` is needed in case the other thread is inactive so that this thread
-                // needs to reclaim memory for the thread.
+                // `Acquire` is needed in case the other thread is inactive, in which case this
+                // thread must reclaim memory on its behalf.
                 let state = (*current_ptr).state.load(Acquire);
                 let next_ptr = (*current_ptr).next;
                 if (state & Self::INVALID) != 0 {
@@ -576,10 +576,10 @@ impl Collector {
             }
 
             // A memory region can be retired after a `SeqCst` barrier in a `Guard`, and the memory
-            // region can only be deallocated after the thread has observed three times of epoch
-            // updates. This `SeqCst` fence ensures that the epoch update is strictly sequenced
-            // after/before a `Guard`, enabling the event of the retirement of the memory region is
-            // also globally ordered with epoch updates.
+            // region can only be deallocated after the thread has observed three epoch updates.
+            // This `SeqCst` fence ensures that the epoch update is strictly sequenced after/before
+            // a `Guard`, so that the retirement of the memory region is also globally ordered with
+            // epoch updates.
             fence(SeqCst);
             let next_epoch = Epoch::from_u8(known_epoch).next();
             GLOBAL_ROOT.epoch.store(next_epoch.into(), Relaxed);
@@ -815,9 +815,8 @@ impl Drop for CollectorAnchor {
                 }
 
                 if Self::cleanup_chain(*local_ptr) {
-                    // This can be executed when exiting a process, therefore, memory can be
-                    // reclaimed before proper synchronization through the global epoch: execute a
-                    // `SeqCst` memory fence.
+                    // This can be executed on process termination without proper synchronization
+                    // through the global epoch: execute a `SeqCst` memory fence.
                     fence(SeqCst);
                     if Collector::clear::<true>(*local_ptr) {
                         let this_ptr = *local_ptr;
