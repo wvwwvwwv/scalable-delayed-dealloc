@@ -378,6 +378,11 @@ impl Collector {
 
         unsafe {
             while !(*this_ptr).bag.is_empty() || (*this_ptr).private_bag_len.load(Relaxed) != 0 {
+                // This can be executed on process termination without proper synchronization
+                // through the global epoch: `Acquire` prevents any loads in `Self::dealloc` from
+                // passing through the fence.
+                std::sync::atomic::fence(Acquire); // This cannot be a `loom` fence.
+
                 let garbage_queues = (*this_ptr).bag.pop_all();
                 for link in garbage_queues {
                     Self::dealloc(link);
@@ -815,10 +820,6 @@ impl Drop for CollectorAnchor {
                 }
 
                 if Self::cleanup_chain(*local_ptr) {
-                    // This can be executed on process termination without proper synchronization
-                    // through the global epoch: `Acquire` prevents any loads in `cleanup_chain`
-                    // from passing through `clear` above.
-                    std::sync::atomic::fence(Acquire); // This cannot be a `loom` fence.
                     if Collector::clear::<true>(*local_ptr) {
                         let this_ptr = *local_ptr;
                         *local_ptr = null_mut();

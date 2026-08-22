@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.10
+
+* Minor memory fence optimization.
+
 4.8.9
 
 * Fix a data race on process termination: [`PR15`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/pulls/15) by [`Ollie-Pearce`](https://codeberg.org/Ollie-Pearce).
