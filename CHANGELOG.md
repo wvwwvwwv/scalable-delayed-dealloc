@@ -1,5 +1,9 @@
 # Changelog
 
+4.8.11
+
+* Minor memory fence optimization.
+
 4.8.10
 
 * Minor memory fence optimization.

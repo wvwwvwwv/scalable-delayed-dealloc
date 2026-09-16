@@ -378,12 +378,13 @@ impl Collector {
 
         unsafe {
             while !(*this_ptr).bag.is_empty() || (*this_ptr).private_bag_len.load(Relaxed) != 0 {
+                let garbage_queues = (*this_ptr).bag.pop_all();
+
                 // This can be executed on process termination without proper synchronization
                 // through the global epoch: `Acquire` prevents any loads in `Self::dealloc` from
                 // passing through the fence.
                 std::sync::atomic::fence(Acquire); // This cannot be a `loom` fence.
 
-                let garbage_queues = (*this_ptr).bag.pop_all();
                 for link in garbage_queues {
                     Self::dealloc(link);
                 }

@@ -2,11 +2,10 @@
 name = "sdd"
 description = "Scalable lock-free delayed memory reclaimer"
 documentation = "https://docs.rs/sdd"
-version = "4.8.10"
+version = "4.8.11"
 authors = ["wvwwvwwv <wvwwvwwv@proton.me>"]
 edition = "2024"
 rust-version = "1.85.0"
-readme = "README.md"
 repository = "https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc"
 license = "Apache-2.0"
 categories = ["concurrency", "data-structures", "memory-management"]
