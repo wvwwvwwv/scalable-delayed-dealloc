@@ -243,7 +243,7 @@ impl<T> AtomicRaw<T> {
     /// The closure is applied to the current value. If it returns `Some(new_ptr)`, the atomic
     /// pointer is updated to `new_ptr`, and it returns `Ok(prev_ptr)` containing the previous
     /// pointer held before the update. If the closure returns `None`, the update is not performed
-    /// and the current value is returned as an `Err(prev_ptr)`
+    /// and the current value is returned as an `Err(prev_ptr)`.
     ///
     /// # Errors
     ///

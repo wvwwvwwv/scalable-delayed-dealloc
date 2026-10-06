@@ -1,5 +1,10 @@
 # Changelog
 
+4.9.0
+
+* API update: `{AtomicOwned, AtomicShared, Owned, Shared}::{new, new_with}` now require `T: Send`, since the contained instance may be dropped on an arbitrary thread: [`#16`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/16).
+* Minor doc updates.
+
 4.8.11
 
 * Minor memory fence optimization.

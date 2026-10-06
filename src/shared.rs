@@ -14,13 +14,16 @@ pub struct Shared<T> {
     ptr: NonNull<RefCounted<T>>,
 }
 
-impl<T: 'static> Shared<T> {
+impl<T: Send + 'static> Shared<T> {
     /// Creates a new [`Shared`].
     ///
     /// The type of the instance must be determined at compile-time and must not contain non-static
     /// references, as the instance can theoretically live as long as the process. For instance,
     /// `struct Disallowed<'l, T>(&'l T)` is not safe if it implements [`Drop`] because [`drop`] can
     /// be run after `'l`.
+    ///
+    /// `T` needs to be [`Send`] because the instance may be reclaimed, and therefore dropped, by a
+    /// different thread than the one that released the last strong reference.
     ///
     /// # Examples
     ///
@@ -38,6 +41,10 @@ impl<T: 'static> Shared<T> {
     ///
     /// This function is identical to [`Shared::new`] except that the value is constructed after
     /// memory allocation.
+    ///
+    /// As with [`Shared::new`], `T` needs to be [`Send`] because the instance may be reclaimed, and
+    /// therefore dropped, by a different thread than the one that released the last strong
+    /// reference.
     ///
     /// # Examples
     ///

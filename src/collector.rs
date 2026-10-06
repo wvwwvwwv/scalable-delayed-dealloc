@@ -170,11 +170,11 @@ impl Collector {
                 let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
 
                 // Every epoch update, pointer loading, memory retirement, and memory reclamation
-                // event is always placed between a pair `SeqCst` memory barrier events (one in this
-                // method, and the other one in `scan`) where those `SeqCst` memory barriers are
+                // event is always placed between a pair of `SeqCst` memory barrier events (one in
+                // this method, and the other one in `scan`) where those `SeqCst` memory barriers are
                 // globally ordered by definition. This property ensures that a retired memory
                 // region cannot be reclaimed until any threads holding a pointer to the region turn
-                // inactive, because, the reclaimer needs to wait for at least two `SeqCst` barrier
+                // inactive, because the reclaimer needs to wait for at least two `SeqCst` barrier
                 // events in `scan` to reclaim the memory region, and the fact that the other
                 // threads were able to load a valid pointer means that the thread was in between
                 // the same `SeqCst` barrier event pair or an older one; if the former, one of the
