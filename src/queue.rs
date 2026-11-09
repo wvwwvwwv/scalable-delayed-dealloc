@@ -142,7 +142,7 @@ impl<T> Queue<T> {
     ///
     /// # Safety
     ///
-    /// `T::drop` can be run after the [`Queue`] is dropped, therefore it is safe only if `T::drop`
+    /// `T::drop` can be run after the [`Queue`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
     ///
     /// # Examples
@@ -174,7 +174,7 @@ impl<T> Queue<T> {
     ///
     /// # Safety
     ///
-    /// `T::drop` can be run after the [`Queue`] is dropped, therefore it is safe only if `T::drop`
+    /// `T::drop` can be run after the [`Queue`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
     ///
     /// # Examples

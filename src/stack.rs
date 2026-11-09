@@ -131,7 +131,7 @@ impl<T> Stack<T> {
     ///
     /// # Safety
     ///
-    /// `T::drop` can be run after the [`Stack`] is dropped, therefore it is safe only if `T::drop`
+    /// `T::drop` can be run after the [`Stack`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
     ///
     /// # Examples
@@ -163,7 +163,7 @@ impl<T> Stack<T> {
     ///
     /// # Safety
     ///
-    /// `T::drop` can be run after the [`Stack`] is dropped, therefore it is safe only if `T::drop`
+    /// `T::drop` can be run after the [`Stack`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
     ///
     /// # Examples

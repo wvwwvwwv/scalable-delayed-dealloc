@@ -4,7 +4,7 @@ use std::cmp::PartialEq;
 /// significant bits of the pointer value.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Tag {
-    /// None tagged.
+    /// Neither bit is tagged.
     None,
     /// The first bit is tagged.
     First,

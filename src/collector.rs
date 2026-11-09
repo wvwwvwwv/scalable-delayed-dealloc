@@ -150,7 +150,7 @@ impl Collector {
         })
     }
 
-    /// Notifies that a new [`Guard`](super::Guard) is being created.
+    /// Notifies the collector that a new [`Guard`](super::Guard) is being created.
     ///
     /// # Panics
     ///
@@ -171,12 +171,12 @@ impl Collector {
 
                 // Every epoch update, pointer loading, memory retirement, and memory reclamation
                 // event is always placed between a pair of `SeqCst` memory barrier events (one in
-                // this method, and the other one in `scan`) where those `SeqCst` memory barriers are
+                // this method, and the other one in `scan`), where those `SeqCst` memory barriers are
                 // globally ordered by definition. This property ensures that a retired memory
                 // region cannot be reclaimed until any threads holding a pointer to the region turn
                 // inactive, because the reclaimer needs to wait for at least two `SeqCst` barrier
                 // events in `scan` to reclaim the memory region, and the fact that the other
-                // threads were able to load a valid pointer means that the thread was in between
+                // threads were able to load a valid pointer means that the thread was between
                 // the same `SeqCst` barrier event pair or an older one; if the former, one of the
                 // two `scan` events must have observed that the thread was active (this cannot be
                 // achieved by `Release-Acquire` relationships), preventing the global epoch from
@@ -191,7 +191,7 @@ impl Collector {
                     // This special optimization is excerpted from
                     // [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/).
                     //
-                    // The rationale behind the code is, it compiles to `lock xchg` that practically
+                    // The rationale behind the code is that it compiles to `lock xchg` that practically
                     // acts as a full memory barrier which is generally faster than `mfence`.
                     (*this_ptr.as_ptr()).state.swap(new_epoch.into(), SeqCst);
                 }
@@ -214,7 +214,7 @@ impl Collector {
         }
     }
 
-    /// Notifies that an existing [`Guard`](super::Guard) is being dropped.
+    /// Notifies the collector that an existing [`Guard`](super::Guard) is being dropped.
     #[inline]
     pub(super) fn end_guard(this_ptr: NonNull<Self>) {
         unsafe {
@@ -496,7 +496,7 @@ impl Collector {
             }
 
             for garbage_bag in (*this_ptr.as_ptr()).private_bags.values_mut() {
-                // Deallocation must happen in a critical section otherwise those memory chunks may
+                // Deallocation must happen in a critical section; otherwise those memory chunks may
                 // outlive their private collectors.
                 let link = garbage_bag.rotate().0;
                 let link_len = Self::dealloc(link);

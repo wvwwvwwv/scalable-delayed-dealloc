@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed, Release};
 use super::collector::Collector;
 use super::link::Link;
 
-/// [`RefCounted`] stores an instance of type `T`, and a [`Link`].
+/// [`RefCounted`] stores an instance of type `T` and a [`Link`].
 #[repr(C)] // Prevent `link` from being reordered before `instance`.
 pub(super) struct RefCounted<T> {
     /// Instance of type `T`.
@@ -128,7 +128,7 @@ impl<T> RefCounted<T> {
     pub(super) fn drop_ref(&self) -> bool {
         // It does not have to be a load-acquire as the state is synchronized via the global epoch;
         // `Release` is still needed to avoid a data race on process termination, because memory can
-        // be reclaimed without properly synchronized through the global epoch.
+        // be reclaimed without being properly synchronized through the global epoch.
         let mut current = self.link.ref_cnt().load(Relaxed);
         loop {
             debug_assert_ne!(current.addr(), 0);
@@ -194,7 +194,7 @@ pub(super) const fn safe_load_ordering(mo: Ordering) -> Ordering {
         // https://github.com/crossbeam-rs/crossbeam-utils/blob/master/src/atomic/consume.rs#L28
         mo
     } else {
-        // Dependent loads are never reordered in all the supported platforms, but to be on the
+        // Dependent loads are never reordered on any of the supported platforms, but to be on the
         // safe side, `Relaxed` and `Release` are upgraded to `Acquire` and `AcqRel`.
         match mo {
             Relaxed => Acquire,

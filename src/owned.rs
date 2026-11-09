@@ -17,7 +17,7 @@ pub struct Owned<T> {
 impl<T: Send + 'static> Owned<T> {
     /// Creates a new [`Owned`].
     ///
-    /// The type of the instance must be determined at compile-time and must not contain non-static
+    /// The type of the instance must be determined at compile time and must not contain non-static
     /// references, as the instance can theoretically live as long as the process. For instance,
     /// `struct Disallowed<'l, T>(&'l T)` is not safe if it implements [`Drop`] because [`drop`] can
     /// be run after `'l`.
@@ -119,7 +119,7 @@ impl<T> Owned<T> {
     ///
     /// # Safety
     ///
-    /// `T::drop` can be run after the [`Owned`] is dropped, therefore it is safe only if `T::drop`
+    /// `T::drop` can be run after the [`Owned`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`needs_drop`] is `false` for `T`.
     ///
     /// # Examples

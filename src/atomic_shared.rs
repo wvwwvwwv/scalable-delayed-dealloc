@@ -24,7 +24,7 @@ pub type SharedPtrPair<'g, T> = (Option<Shared<T>>, Ptr<'g, T>);
 impl<T: Send + 'static> AtomicShared<T> {
     /// Creates a new [`AtomicShared`] from an instance of `T`.
     ///
-    /// The type of the instance must be determined at compile-time and must not contain non-static
+    /// The type of the instance must be determined at compile time and must not contain non-static
     /// references, as the instance can theoretically live as long as the process. For instance,
     /// `struct Disallowed<'l, T>(&'l T)` is not safe if it implements [`Drop`] because [`drop`] can
     /// be run after `'l`.

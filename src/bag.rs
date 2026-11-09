@@ -48,7 +48,7 @@ struct Storage<T, const ARRAY_LEN: usize> {
     storage: UnsafeCell<[MaybeUninit<T>; ARRAY_LEN]>,
     /// Storage metadata.
     ///
-    /// The layout of the metadata is,
+    /// The layout of the metadata is:
     /// - Upper `usize::BITS / 2` bits: initialization bitmap.
     /// - Lower `usize::BITS / 2` bits: owned state bitmap.
     ///
@@ -484,7 +484,7 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
                                 if !allow_empty
                                     && (Self::instance_bitmap(m) & !Self::owned_bitmap(m)) == 0
                                 {
-                                    // Disallow pushing a value into an empty, or a soon-to-be-emptied array.
+                                    // Disallow pushing a value into an empty or a soon-to-be-emptied array.
                                     None
                                 } else {
                                     let new = (m & (!(1_usize << index)))
@@ -523,7 +523,7 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
     fn pop(&self) -> (Option<T>, bool) {
         let mut metadata = self.metadata.load(Relaxed);
         'after_read_metadata: loop {
-            // Look for an instantiated, yet to be owned entry.
+            // Look for an instantiated entry that is yet to be owned.
             let mut instance_bitmap_inverted = !Self::instance_bitmap(metadata);
             let owned_bitmap = Self::owned_bitmap(metadata);
             let mut index = instance_bitmap_inverted.trailing_ones() as usize;
@@ -585,7 +585,7 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
         let mut acc = init;
         let mut metadata = self.metadata.load(Relaxed);
         loop {
-            // Look for instantiated, and reachable entries.
+            // Look for instantiated and reachable entries.
             let instance_bitmap = Self::instance_bitmap(metadata) as usize;
             let owned_bitmap = Self::owned_bitmap(metadata) as usize;
             let instances_to_pop = instance_bitmap & (!owned_bitmap);

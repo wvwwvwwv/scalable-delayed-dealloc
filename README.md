@@ -5,7 +5,7 @@
 
 A scalable lock-free delayed memory reclaimer that emulates garbage collection by tracking memory reachability.
 
-The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/), however, users will find `sdd` more straightforward to use as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire the contained value when the last reference is dropped.
+The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users will find `sdd` more straightforward to use as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire the contained value when the last reference is dropped.
 
 ## Features
 

@@ -41,7 +41,7 @@ pub(super) fn acquire() -> *mut Collector {
         }
     }
 
-    // Fallback to heap.
+    // Fallback to the heap.
     unsafe {
         #[allow(clippy::cast_ptr_alignment)]
         let ptr = alloc(Layout::new::<Collector>()).cast::<Collector>();
