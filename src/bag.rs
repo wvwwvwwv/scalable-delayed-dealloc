@@ -647,12 +647,10 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
             // `new_metadata` contains to-be-removed entries; however, it still prevents new
             // entries from being inserted since `push` also checks `owned_bitmap`.
             let new_metadata = metadata | selected;
-            match self.metadata.compare_exchange_weak(
-                metadata,
-                new_metadata,
-                Acquire,
-                Relaxed,
-            ) {
+            match self
+                .metadata
+                .compare_exchange_weak(metadata, new_metadata, Acquire, Relaxed)
+            {
                 Ok(_) => {
                     let mut exit_guard = ExitGuard {
                         storage: self,
