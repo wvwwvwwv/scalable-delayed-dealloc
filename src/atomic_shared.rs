@@ -217,8 +217,8 @@ impl<T> AtomicShared<T> {
     /// # Memory ordering
     ///
     /// If `condition` dereferences the supplied [`Ptr`], `fetch_order` must be
-    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
-    /// pointed-to instance's published initialization on the initial fetch and every retry.
+    /// [`Acquire`] or [`SeqCst`](Ordering::SeqCst) to acquire the pointed-to instance's published
+    /// initialization on the initial fetch and every retry.
     ///
     /// # Examples
     ///
@@ -273,8 +273,8 @@ impl<T> AtomicShared<T> {
     /// # Memory ordering
     ///
     /// If the [`Ptr`] returned in `Err` is dereferenced, `failure` must be
-    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
-    /// pointed-to instance's published initialization.
+    /// [`Acquire`] or [`SeqCst`](Ordering::SeqCst) to acquire the pointed-to instance's published
+    /// initialization.
     ///
     /// # Examples
     ///
@@ -351,8 +351,8 @@ impl<T> AtomicShared<T> {
     /// # Memory ordering
     ///
     /// If the [`Ptr`] returned in `Err` is dereferenced, `failure` must be
-    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
-    /// pointed-to instance's published initialization.
+    /// [`Acquire`] or [`SeqCst`](Ordering::SeqCst) to acquire the pointed-to instance's published
+    /// initialization.
     ///
     /// # Examples
     ///
