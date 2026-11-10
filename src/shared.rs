@@ -285,7 +285,7 @@ impl<T> Shared<T> {
     #[inline]
     #[must_use]
     pub fn release(self) -> bool {
-        let released = if unsafe { (*self.ptr.as_ptr()).drop_ref() } {
+        let released = if unsafe { (*self.ptr.as_ptr()).drop_ref::<false>() } {
             RefCounted::pass_to_collector(self.ptr.as_ptr());
             true
         } else {
@@ -332,7 +332,7 @@ impl<T> Shared<T> {
     #[must_use]
     pub unsafe fn drop_in_place(self) -> bool {
         unsafe {
-            let dropped = if (*self.ptr.as_ptr()).drop_ref() {
+            let dropped = if (*self.ptr.as_ptr()).drop_ref::<true>() {
                 RefCounted::<T>::dealloc(self.ptr.as_ptr());
                 true
             } else {
@@ -383,7 +383,7 @@ impl<T> Deref for Shared<T> {
 impl<T> Drop for Shared<T> {
     #[inline]
     fn drop(&mut self) {
-        if unsafe { (*self.ptr.as_ptr()).drop_ref() } {
+        if unsafe { (*self.ptr.as_ptr()).drop_ref::<false>() } {
             RefCounted::pass_to_collector(self.ptr.as_ptr());
         }
     }

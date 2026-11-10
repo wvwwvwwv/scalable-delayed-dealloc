@@ -2,6 +2,7 @@
 
 use std::fmt::{self, Debug, Display};
 use std::ops::{Deref, DerefMut};
+use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed};
 
 use super::{AtomicShared, Guard, Ptr, Shared, Tag};
@@ -68,8 +69,14 @@ pub trait LinkedList: Sized {
     /// ```
     #[inline]
     fn mark(&self, order: Ordering) -> bool {
-        self.link_ref()
-            .update_tag_if(Tag::First, |ptr| ptr.tag() == Tag::None, order, Relaxed)
+        let fake: NonNull<Guard> = NonNull::dangling();
+        self.link_ref().update_tag_if(
+            Tag::First,
+            |ptr| ptr.tag() == Tag::None,
+            order,
+            Relaxed,
+            fake_guard_ref(&fake),
+        )
     }
 
     /// Removes any mark from `self`.
@@ -99,8 +106,14 @@ pub trait LinkedList: Sized {
     /// ```
     #[inline]
     fn unmark(&self, order: Ordering) -> bool {
-        self.link_ref()
-            .update_tag_if(Tag::None, |ptr| ptr.tag() == Tag::First, order, Relaxed)
+        let fake: NonNull<Guard> = NonNull::dangling();
+        self.link_ref().update_tag_if(
+            Tag::None,
+            |ptr| ptr.tag() == Tag::First,
+            order,
+            Relaxed,
+            fake_guard_ref(&fake),
+        )
     }
 
     /// Returns `true` if `self` has a mark on it.
@@ -160,6 +173,7 @@ pub trait LinkedList: Sized {
     /// ```
     #[inline]
     fn delete_self(&self, order: Ordering) -> bool {
+        let fake: NonNull<Guard> = NonNull::dangling();
         self.link_ref().update_tag_if(
             Tag::Second,
             |ptr| {
@@ -168,6 +182,7 @@ pub trait LinkedList: Sized {
             },
             order,
             Relaxed,
+            fake_guard_ref(&fake),
         )
     }
 
@@ -542,4 +557,10 @@ fn next_ptr_recursive<'g, T: LinkedList>(
 
         return next_valid_ptr;
     }
+}
+
+/// Returns a fake [`Guard`] reference for `update_tag_if`.
+#[inline]
+const fn fake_guard_ref<'l, T>(v: &NonNull<T>) -> &'l Guard {
+    unsafe { &*ptr::from_ref(v).cast::<Guard>() }
 }

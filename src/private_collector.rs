@@ -115,7 +115,7 @@ impl PrivateCollector {
         let ptr = shared.underlying_ptr();
         forget(shared);
 
-        if unsafe { (*ptr).drop_ref() } {
+        if unsafe { (*ptr).drop_ref::<false>() } {
             self.push(RefCounted::link_ptr(ptr).cast_mut(), guard);
             true
         } else {

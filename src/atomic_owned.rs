@@ -111,10 +111,11 @@ impl<T> AtomicOwned<T> {
     /// ```
     /// use std::sync::atomic::Ordering::Relaxed;
     ///
-    /// use sdd::{AtomicOwned, Tag};
+    /// use sdd::{AtomicOwned, Guard, Tag};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::null();
-    /// atomic_owned.update_tag_if(Tag::Both, |p| p.tag() == Tag::None, Relaxed, Relaxed);
+    /// let guard = Guard::new();
+    /// atomic_owned.update_tag_if(Tag::Both, |p| p.tag() == Tag::None, Relaxed, Relaxed, &guard);
     /// assert!(atomic_owned.is_null(Relaxed));
     /// ```
     #[inline]
@@ -208,24 +209,36 @@ impl<T> AtomicOwned<T> {
     ///
     /// Returns `true` if the new [`Tag`] has been successfully set.
     ///
+    /// # Memory ordering
+    ///
+    /// If `condition` dereferences the supplied [`Ptr`], `fetch_order` must be
+    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
+    /// pointed-to instance's published initialization on the initial fetch and every retry.
+    ///
     /// # Examples
     ///
     /// ```
     /// use std::sync::atomic::Ordering::Relaxed;
     ///
-    /// use sdd::{AtomicOwned, Tag};
+    /// use sdd::{AtomicOwned, Guard, Tag};
     ///
     /// let atomic_owned: AtomicOwned<usize> = AtomicOwned::null();
-    /// assert!(atomic_owned.update_tag_if(Tag::Both, |p| p.tag() == Tag::None, Relaxed, Relaxed));
+    /// assert!(atomic_owned.update_tag_if(
+    ///     Tag::Both,
+    ///     |p| p.tag() == Tag::None,
+    ///     Relaxed,
+    ///     Relaxed,
+    ///     &Guard::new()));
     /// assert_eq!(atomic_owned.tag(Relaxed), Tag::Both);
     /// ```
     #[inline]
-    pub fn update_tag_if<F: FnMut(Ptr<T>) -> bool>(
-        &self,
+    pub fn update_tag_if<'g, F: FnMut(Ptr<'g, T>) -> bool>(
+        &'g self,
         tag: Tag,
         mut condition: F,
         set_order: Ordering,
         fetch_order: Ordering,
+        _guard: &'g Guard,
     ) -> bool {
         #[allow(deprecated)]
         self.ptr
@@ -252,6 +265,12 @@ impl<T> AtomicOwned<T> {
     ///
     /// Returns `Err` containing the supplied [`Owned`] and the current [`Ptr`] on failure.
     ///
+    /// # Memory ordering
+    ///
+    /// If the [`Ptr`] returned in `Err` is dereferenced, `failure` must be
+    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
+    /// pointed-to instance's published initialization.
+    ///
     /// # Examples
     ///
     /// ```
@@ -265,7 +284,7 @@ impl<T> AtomicOwned<T> {
     /// let mut ptr = atomic_owned.load(Relaxed, &guard);
     /// assert_eq!(*ptr.as_ref().unwrap(), 17);
     ///
-    /// atomic_owned.update_tag_if(Tag::Both, |_| true, Relaxed, Relaxed);
+    /// atomic_owned.update_tag_if(Tag::Both, |_| true, Relaxed, Relaxed, &guard);
     /// assert!(atomic_owned.compare_exchange(
     ///     ptr, (Some(Owned::new(18)), Tag::First), Relaxed, Relaxed, &guard).is_err());
     ///
@@ -319,6 +338,12 @@ impl<T> AtomicOwned<T> {
     /// # Errors
     ///
     /// Returns `Err` containing the supplied [`Owned`] and the current [`Ptr`] on failure.
+    ///
+    /// # Memory ordering
+    ///
+    /// If the [`Ptr`] returned in `Err` is dereferenced, `failure` must be
+    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
+    /// pointed-to instance's published initialization.
     ///
     /// # Examples
     ///

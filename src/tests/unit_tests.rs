@@ -321,7 +321,7 @@ fn atomic_shared() {
     drop(atomic_shared);
     assert!(!DESTROYED.load(Relaxed));
 
-    atomic_shared_clone.update_tag_if(Tag::Second, |_| true, Relaxed, Relaxed);
+    atomic_shared_clone.update_tag_if(Tag::Second, |_| true, Relaxed, Relaxed, &guard);
 
     drop(atomic_shared_clone);
     drop(guard);
@@ -343,7 +343,7 @@ fn atomic_owned() {
     let ptr = atomic_owned.load(Relaxed, &guard);
     assert_eq!(ptr.as_ref().map(|a| a.1), Some(10));
 
-    atomic_owned.update_tag_if(Tag::Second, |_| true, Relaxed, Relaxed);
+    atomic_owned.update_tag_if(Tag::Second, |_| true, Relaxed, Relaxed, &guard);
 
     drop(atomic_owned);
     assert_eq!(ptr.as_ref().map(|a| a.1), Some(10));
@@ -477,6 +477,55 @@ fn atomic_shared_conversion() {
     drop(guard);
 
     while !DESTROYED.load(Relaxed) {
+        Guard::new().accelerate();
+        thread::yield_now();
+    }
+}
+
+#[test]
+fn atomic_owned_update_tag_if() {
+    struct Payload(usize, Arc<AtomicUsize>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Relaxed);
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let atomic_owned = AtomicOwned::new(Payload(42, drops.clone()));
+    let mut iter = 0;
+    assert!(atomic_owned.update_tag_if(
+        Tag::First,
+        |ptr| {
+            iter += 1;
+            if iter == 1 {
+                drop(atomic_owned.swap(
+                    (Some(Owned::new(Payload(43, drops.clone()))), Tag::None),
+                    AcqRel,
+                ));
+                for _ in 0..16 {
+                    Guard::new().accelerate();
+                }
+                assert_eq!(ptr.as_ref().unwrap().0, 42);
+            } else {
+                assert_eq!(ptr.as_ref().unwrap().0, 43);
+                for _ in 0..16 {
+                    Guard::new().accelerate();
+                }
+            }
+            assert_eq!(drops.load(Relaxed), 0, "guard did not span retries");
+            true
+        },
+        Acquire,
+        Acquire,
+        &Guard::new(),
+    ));
+
+    assert!(iter >= 2);
+    assert_eq!(atomic_owned.tag(Acquire), Tag::First);
+    drop(atomic_owned);
+
+    while drops.load(Relaxed) != 2 {
         Guard::new().accelerate();
         thread::yield_now();
     }
@@ -687,6 +736,36 @@ fn private_collector_nested() {
 }
 
 #[test]
+fn private_collector_purge() {
+    let num_ops = if cfg!(miri) { 8 } else { 128 };
+    let start = Arc::new(Barrier::new(3));
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            let start = start.clone();
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..num_ops {
+                    let private = PrivateCollector::new();
+                    thread::scope(|inner| {
+                        inner.spawn(|| unsafe {
+                            private.collect_owned(Owned::new(42_usize), &Guard::new());
+                        });
+                    });
+                    // Trigger `Collector::next`.
+                    drop(private);
+                    thread::yield_now();
+                }
+            });
+        }
+        start.wait();
+        for _ in 0..num_ops * 8 {
+            Guard::new().accelerate();
+            thread::yield_now();
+        }
+    });
+}
+
+#[test]
 fn atomic_shared_parallel() {
     let atomic_shared: Shared<AtomicShared<String>> =
         Shared::new(AtomicShared::new(String::from("How are you?")));
@@ -725,9 +804,9 @@ fn atomic_shared_parallel() {
                     }
                     assert!(ptr.tag() == Tag::None || ptr.tag() == Tag::Second);
                 }
-                drop(guard);
 
-                atomic_shared.update_tag_if(Tag::None, |_| true, Relaxed, Relaxed);
+                atomic_shared.update_tag_if(Tag::None, |_| true, Relaxed, Relaxed, &guard);
+                drop(guard);
 
                 let guard = Guard::new();
                 ptr = (*atomic_shared).load(Acquire, &guard);

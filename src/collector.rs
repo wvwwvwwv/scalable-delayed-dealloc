@@ -41,7 +41,7 @@ pub(super) struct Collector {
     /// Lock for accessing private garbage bags.
     private_bag_lock: Lock,
     /// Pointer to the next [`Collector`].
-    next: *mut Self,
+    next: AtomicPtr<Self>,
     /// Link to the next memory chunk.
     link: Link,
 }
@@ -104,7 +104,7 @@ impl Collector {
             private_bag_len: AtomicUsize::new(0),
             private_bags: HashMap::with_hasher(BuildHasherDefault::new()),
             private_bag_lock: Lock::new(),
-            next: null_mut(),
+            next: AtomicPtr::new(null_mut()),
             link: Link::new_unique(|ptr: *mut Link| {
                 arena::release(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
@@ -326,7 +326,7 @@ impl Collector {
 
             let mut current_ptr = GLOBAL_ROOT.head();
             while !current_ptr.is_null() {
-                let next_ptr = (*current_ptr).next;
+                let next_ptr = (*current_ptr).next.load(Acquire);
                 (*current_ptr).private_bag_lock.lock_sync();
                 let lock_guard = Defer::new(current_ptr, |current_ptr| {
                     (*current_ptr).private_bag_lock.release_lock();
@@ -444,7 +444,10 @@ impl Collector {
         let mut current = GLOBAL_ROOT.head.load(Relaxed);
         loop {
             unsafe {
-                (*collector).next = Tag::unset_tag(current).cast_mut();
+                // The head's release CAS publishes this link with the collector.
+                (*collector)
+                    .next
+                    .store(Tag::unset_tag(current).cast_mut(), Release);
             }
 
             // Keep the tag.
@@ -531,14 +534,14 @@ impl Collector {
             while !current_ptr.is_null() {
                 if this_ptr.as_ptr() == current_ptr {
                     prev_ptr = current_ptr;
-                    current_ptr = (*this_ptr.as_ptr()).next;
+                    current_ptr = (*this_ptr.as_ptr()).next.load(Acquire);
                     continue;
                 }
 
                 // `Acquire` is needed in case the other thread is inactive, in which case this
                 // thread must reclaim memory on its behalf.
                 let state = (*current_ptr).state.load(Acquire);
-                let next_ptr = (*current_ptr).next;
+                let next_ptr = (*current_ptr).next.load(Acquire);
                 if (state & Self::INVALID) != 0 {
                     if (*current_ptr).private_bag_len.load(Relaxed) == 0 {
                         // The `Collector` can be collected.
@@ -557,7 +560,7 @@ impl Collector {
                                 })
                                 .is_ok()
                         } else {
-                            (*prev_ptr).next = next_ptr;
+                            (*prev_ptr).next.store(next_ptr, Release);
                             true
                         };
                         if result {
@@ -605,7 +608,7 @@ impl Collector {
                         );
                     }
                 }
-                post_ptr = (*post_ptr).next;
+                post_ptr = (*post_ptr).next.load(Acquire);
             }
             if mark {
                 mark_scan_enforced();
@@ -774,7 +777,7 @@ impl CollectorAnchor {
                 {
                     return false;
                 }
-                current_ptr = (*current_ptr).next;
+                current_ptr = (*current_ptr).next.load(Acquire);
             }
 
             // `fn purge` is always called with an active `Collector`, therefore `fn purge` is not
@@ -793,7 +796,7 @@ impl CollectorAnchor {
             if result.is_ok() {
                 let mut current_ptr = collector_head;
                 while !current_ptr.is_null() {
-                    let next_ptr = (*current_ptr).next;
+                    let next_ptr = (*current_ptr).next.load(Acquire);
                     if current_ptr != this_ptr {
                         // Do not release the current `Collector` as it may collect more memory
                         // chunks.

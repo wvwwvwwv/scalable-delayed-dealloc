@@ -50,8 +50,8 @@ let mut ptr: Ptr<usize> = atomic_owned.load(Relaxed, &guard);
 assert_eq!(*ptr.as_ref().unwrap(), 19);
 
 // `atomic_owned`, `atomic_shared`, and `atomic_raw` can be tagged.
-atomic_owned.update_tag_if(Tag::First, |p| p.tag() == Tag::None, Relaxed, Relaxed);
-atomic_shared.update_tag_if(Tag::Second, |p| p.tag() == Tag::None, Relaxed, Relaxed);
+atomic_owned.update_tag_if(Tag::First, |p| p.tag() == Tag::None, Relaxed, Relaxed, &guard);
+atomic_shared.update_tag_if(Tag::Second, |p| p.tag() == Tag::None, Relaxed, Relaxed, &guard);
 atomic_raw.compare_exchange(
     RawPtr::null(),
     RawPtr::null().with_tag(Tag::Both),

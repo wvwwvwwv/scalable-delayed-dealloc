@@ -161,6 +161,9 @@ impl Guard {
     /// The closure is guaranteed to execute after all [`Guard`] instances present when the method
     /// was invoked have been dropped, though the exact timing is non-deterministic.
     ///
+    /// The closure may execute on a different thread, so it must implement [`Send`] and must not
+    /// contain non-static references.
+    ///
     /// # Examples
     ///
     /// ```
@@ -170,7 +173,7 @@ impl Guard {
     /// guard.defer_execute(|| println!("deferred"));
     /// ```
     #[inline]
-    pub fn defer_execute<F: 'static + FnOnce()>(&self, f: F) {
+    pub fn defer_execute<F: Send + 'static + FnOnce()>(&self, f: F) {
         Collector::collect(self.collector_ptr, DeferredClosure::alloc(f));
     }
 

@@ -123,19 +123,24 @@ impl<T> RefCounted<T> {
 
     /// Drops a strong reference to the underlying instance.
     ///
-    /// Returns `true` if the last reference was dropped.
+    /// Returns `true` if the last reference was dropped. If `ACQUIRE` is `true`, dropping the
+    /// last reference acquires prior owners' accesses before immediate destruction.
     #[inline]
-    pub(super) fn drop_ref(&self) -> bool {
-        // It does not have to be a load-acquire as the state is synchronized via the global epoch;
-        // `Release` is still needed to avoid a data race on process termination, because memory can
-        // be reclaimed without being properly synchronized through the global epoch.
+    pub(super) fn drop_ref<const ACQUIRE: bool>(&self) -> bool {
+        // Deferred reclamation is synchronized via the global epoch. Immediate destruction
+        // instead needs an acquire on the last decrement. Release is needed on every decrement,
+        // including deferred drops, to avoid a data race on process termination.
         let mut current = self.link.ref_cnt().load(Relaxed);
         loop {
             debug_assert_ne!(current.addr(), 0);
             match self.link.ref_cnt().compare_exchange_weak(
                 current,
                 current.map_addr(|addr| addr.saturating_sub(2)),
-                Release,
+                if ACQUIRE && current.addr() == 1 {
+                    AcqRel
+                } else {
+                    Release
+                },
                 Relaxed,
             ) {
                 Ok(_) => break,

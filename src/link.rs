@@ -13,7 +13,7 @@ pub(super) struct Link {
 }
 
 /// [`DeferredClosure`] invokes the supplied closure when dropped.
-pub(super) struct DeferredClosure<F: 'static + FnOnce()> {
+pub(super) struct DeferredClosure<F: Send + 'static + FnOnce()> {
     /// Function to invoke in the `drop` method.
     f: ManuallyDrop<F>,
     /// Enables it to be enqueued in a garbage queue.
@@ -71,7 +71,7 @@ impl Link {
     }
 }
 
-impl<F: 'static + FnOnce()> DeferredClosure<F> {
+impl<F: Send + 'static + FnOnce()> DeferredClosure<F> {
     /// Allocates a new [`DeferredClosure`].
     #[inline]
     pub fn alloc(f: F) -> *mut Link {
@@ -93,7 +93,7 @@ impl<F: 'static + FnOnce()> DeferredClosure<F> {
     }
 }
 
-impl<F: 'static + FnOnce()> Drop for DeferredClosure<F> {
+impl<F: Send + 'static + FnOnce()> Drop for DeferredClosure<F> {
     #[inline]
     fn drop(&mut self) {
         unsafe {
