@@ -16,7 +16,7 @@ use super::{Guard, LinkedEntry, LinkedList, Stack};
 /// in a fixed-size array, and the rest are managed by its backup container; this makes a [`Bag`]
 /// especially efficient if the expected number of instances does not exceed `ARRAY_LEN`.
 ///
-/// The maximum value of `ARRAY_LEN` is limited to `usize::BITS / 2`, which is the default value.
+/// `ARRAY_LEN` must be between `1` and `usize::BITS / 2`, inclusive. The maximum is the default.
 #[derive(Debug)]
 pub struct Bag<T, const ARRAY_LEN: usize = DEFAULT_ARRAY_LEN> {
     /// Primary storage.
@@ -61,8 +61,8 @@ struct Storage<T, const ARRAY_LEN: usize> {
 }
 
 impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
-    /// `ARRAY_LEN` cannot be larger than `usize::BITS / 2`.
-    const CHECK_ARRAY_LEN: () = assert!(ARRAY_LEN <= (usize::BITS as usize) / 2);
+    /// `ARRAY_LEN` must be between `1` and `usize::BITS / 2`, inclusive.
+    const CHECK_ARRAY_LEN: () = assert!(ARRAY_LEN > 0 && ARRAY_LEN <= (usize::BITS as usize) / 2);
 
     /// Creates an empty [`Bag`].
     ///
@@ -185,6 +185,12 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
     }
 
     /// Pops all the entries at once and folds them into an accumulator.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `fold` panics. Values already passed to `fold` have been removed. Unread values
+    /// remain initialized and are either retained in the bag or dropped with detached fallback
+    /// storage.
     ///
     /// # Examples
     ///
@@ -571,14 +577,29 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
     /// Pops all the values and folds them.
     #[allow(clippy::cast_possible_truncation)]
     fn pop_all<B, F: FnMut(B, T) -> B>(&self, init: B, fold: &mut F) -> B {
-        struct ExitGuard<F: FnOnce()>(Option<F>);
-        impl<F: FnOnce()> Drop for ExitGuard<F> {
+        struct ExitGuard<'s, T, const ARRAY_LEN: usize> {
+            storage: &'s Storage<T, ARRAY_LEN>,
+            selected: usize,
+            remaining: usize,
+        }
+        impl<T, const ARRAY_LEN: usize> Drop for ExitGuard<'_, T, ARRAY_LEN> {
             #[inline]
             fn drop(&mut self) {
-                let Some(f) = self.0.take() else {
-                    return;
-                };
-                f();
+                // Remove consumed slots.
+                let consumed = self.selected & !self.remaining;
+                let bits_to_clear = self.selected | (consumed << ARRAY_LEN);
+                let mut metadata = self.storage.metadata.load(Relaxed);
+                loop {
+                    match self.storage.metadata.compare_exchange_weak(
+                        metadata,
+                        metadata & !bits_to_clear,
+                        Release,
+                        Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => metadata = actual,
+                    }
+                }
             }
         }
 
@@ -588,14 +609,14 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
             // Look for instantiated and reachable entries.
             let instance_bitmap = Self::instance_bitmap(metadata) as usize;
             let owned_bitmap = Self::owned_bitmap(metadata) as usize;
-            let instances_to_pop = instance_bitmap & (!owned_bitmap);
-            debug_assert_eq!(instances_to_pop & owned_bitmap, 0);
+            let selected = instance_bitmap & (!owned_bitmap);
+            debug_assert_eq!(selected & owned_bitmap, 0);
 
-            if instances_to_pop == 0 {
+            if selected == 0 {
                 return acc;
             }
 
-            let marked_for_removal = metadata | instances_to_pop;
+            let marked_for_removal = metadata | selected;
             match self.metadata.compare_exchange_weak(
                 metadata,
                 marked_for_removal,
@@ -603,30 +624,19 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
                 Relaxed,
             ) {
                 Ok(_) => {
-                    metadata = marked_for_removal;
-                    let _guard = ExitGuard(Some(|| {
-                        loop {
-                            let new_metadata =
-                                metadata & (!((instances_to_pop << ARRAY_LEN) | instances_to_pop));
-                            if let Err(actual) = self.metadata.compare_exchange_weak(
-                                metadata,
-                                new_metadata,
-                                Release,
-                                Relaxed,
-                            ) {
-                                metadata = actual;
-                                continue;
-                            }
-                            break;
-                        }
-                    }));
+                    let mut exit_guard = ExitGuard {
+                        storage: self,
+                        selected,
+                        remaining: selected,
+                    };
 
                     // Now all the valid slots are locked for removal.
-                    let mut index = instances_to_pop.trailing_zeros() as usize;
-                    while index < ARRAY_LEN {
-                        acc = fold(acc, unsafe { (*self.storage.get())[index].as_ptr().read() });
-                        index = (instances_to_pop & (!((1_usize << (index + 1) as u32) - 1)))
-                            .trailing_zeros() as usize;
+                    while exit_guard.remaining != 0 {
+                        let index = exit_guard.remaining.trailing_zeros() as usize;
+                        let val = unsafe { (*self.storage.get())[index].as_ptr().read() };
+                        // Record the move before calling `fold`, which may panic.
+                        exit_guard.remaining &= !(1_usize << index);
+                        acc = fold(acc, val);
                     }
                     return acc;
                 }

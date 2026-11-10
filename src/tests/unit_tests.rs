@@ -880,6 +880,110 @@ fn atomic_shared_clone() {
 }
 
 #[test]
+fn bag_capacity_boundaries() {
+    fn check<const ARRAY_LEN: usize>() {
+        let bag = Bag::<usize, ARRAY_LEN>::new();
+        for value in 0..ARRAY_LEN {
+            assert!(bag.try_push(value).is_ok());
+        }
+        assert_eq!(bag.try_push(ARRAY_LEN), Err(ARRAY_LEN));
+        bag.push(ARRAY_LEN);
+        assert_eq!(bag.len(), ARRAY_LEN + 1);
+        assert_eq!(
+            bag.pop_all(0, |sum, value| sum + value),
+            ARRAY_LEN * (ARRAY_LEN + 1) / 2
+        );
+        assert!(bag.is_empty());
+        assert!(bag.try_push(42).is_ok());
+        assert_eq!(bag.pop(), Some(42));
+    }
+
+    check::<1>();
+    check::<{ usize::BITS as usize / 2 }>();
+}
+
+#[test]
+fn bag_pop_all_panic() {
+    struct CountDrop(usize, Arc<Vec<AtomicUsize>>);
+    impl Drop for CountDrop {
+        fn drop(&mut self) {
+            assert_eq!(self.1[self.0].fetch_add(1, Relaxed), 0);
+        }
+    }
+
+    fn check<const ARRAY_LEN: usize>(num_values: usize) {
+        for panic_at in 1..=num_values {
+            let counts = Arc::new(
+                (0..num_values)
+                    .map(|_| AtomicUsize::new(0))
+                    .collect::<Vec<_>>(),
+            );
+            let bag = Bag::<CountDrop, ARRAY_LEN>::new();
+            for id in 0..num_values {
+                bag.push(CountDrop(id, counts.clone()));
+            }
+
+            let mut consumed = 0;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                bag.pop_all((), |(), value| {
+                    consumed += 1;
+                    drop(value);
+                    assert_ne!(consumed, panic_at, "fold panic");
+                });
+            }));
+            assert!(result.is_err());
+            assert_eq!(consumed, panic_at);
+            if num_values <= ARRAY_LEN {
+                // Unread primary values must be reachable again, not merely leaked in-place.
+                assert_eq!(bag.len(), num_values - panic_at);
+                assert_eq!(bag.pop_all(0, |count, _| count + 1), num_values - panic_at);
+                assert!(bag.is_empty());
+            }
+            drop(bag);
+
+            for _ in 0..1024 {
+                if counts.iter().all(|count| count.load(Relaxed) == 1) {
+                    break;
+                }
+                Guard::new().accelerate();
+                thread::yield_now();
+            }
+            assert!(counts.iter().all(|count| count.load(Relaxed) == 1));
+        }
+    }
+
+    check::<1>(1);
+    check::<1>(3);
+    check::<4>(4);
+    check::<4>(12);
+    check::<{ usize::BITS as usize / 2 }>(usize::BITS as usize / 2);
+}
+
+#[test]
+fn bag_pop_all_panic_reentrant() {
+    let bag = Bag::<usize, 8>::new();
+    for value in 0..4 {
+        bag.push(value);
+    }
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bag.pop_all((), |(), value| {
+            assert_eq!(value, 0);
+            assert!(bag.try_push(99).is_ok());
+            assert_eq!(bag.pop(), Some(99));
+            assert!(bag.try_push(100).is_ok());
+            panic!("fold panic");
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(bag.len(), 4);
+    assert_eq!(bag.pop_all(0, |sum, value| sum + value), 106);
+    assert!(bag.is_empty());
+    assert!(bag.try_push(42).is_ok());
+    assert_eq!(bag.pop(), Some(42));
+}
+
+#[test]
 fn bag_reclaim() {
     static INST_CNT: AtomicUsize = AtomicUsize::new(0);
     for workload_size in [2, 18, 32, 40, 120] {

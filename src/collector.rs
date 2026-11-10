@@ -418,6 +418,7 @@ impl Collector {
                 }
             }
 
+            (*this_ptr).private_bag_lock.lock_sync();
             let lock_guard = Defer::new(this_ptr, |this_ptr| {
                 (*this_ptr).private_bag_lock.release_lock();
             });
