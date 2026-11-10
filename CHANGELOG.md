@@ -5,6 +5,7 @@
 * API update: `{AtomicOwned, AtomicShared, Owned, Shared}::{new, new_with}` now require `T: Send`, since the contained instance may be dropped on an arbitrary thread: [`#16`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/16).
 * API update: `{AtomicOwned, AtomicShared}::update_tag_if` require a reference to `Guard`.
 * API update: `Guard::defer_execute` now requires `Send` closures, since deferred closures may execute on another thread.
+* Proper user code panic handling in `Bag`.
 * Minor doc updates.
 
 ## 4.8.11

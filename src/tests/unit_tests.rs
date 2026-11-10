@@ -1,5 +1,5 @@
 use std::ops::Deref;
-use std::panic::{RefUnwindSafe, UnwindSafe};
+use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -924,7 +924,7 @@ fn bag_pop_all_panic() {
             }
 
             let mut consumed = 0;
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = catch_unwind(AssertUnwindSafe(|| {
                 bag.pop_all((), |(), value| {
                     consumed += 1;
                     drop(value);
@@ -940,14 +940,6 @@ fn bag_pop_all_panic() {
                 assert!(bag.is_empty());
             }
             drop(bag);
-
-            for _ in 0..1024 {
-                if counts.iter().all(|count| count.load(Relaxed) == 1) {
-                    break;
-                }
-                Guard::new().accelerate();
-                thread::yield_now();
-            }
             assert!(counts.iter().all(|count| count.load(Relaxed) == 1));
         }
     }

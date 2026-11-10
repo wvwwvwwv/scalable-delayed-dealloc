@@ -8,6 +8,8 @@ use std::ptr::{self, drop_in_place};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
+use crate::Shared;
+
 use super::{Guard, LinkedEntry, LinkedList, Stack};
 
 /// [`Bag`] is a lock-free concurrent unordered instance container.
@@ -212,9 +214,35 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
     /// ```
     #[inline]
     pub fn pop_all<B, F: FnMut(B, T) -> B>(&self, init: B, mut fold: F) -> B {
+        struct ExitGuard<T, const ARRAY_LEN: usize> {
+            stack: Stack<Storage<T, ARRAY_LEN>>,
+            current: Option<Shared<LinkedEntry<Storage<T, ARRAY_LEN>>>>,
+        }
+        impl<T, const ARRAY_LEN: usize> ExitGuard<T, ARRAY_LEN> {
+            #[inline]
+            fn pop(&mut self) -> Option<&Shared<LinkedEntry<Storage<T, ARRAY_LEN>>>> {
+                self.current = self.stack.pop();
+                self.current.as_ref()
+            }
+        }
+        impl<T, const ARRAY_LEN: usize> Drop for ExitGuard<T, ARRAY_LEN> {
+            #[inline]
+            fn drop(&mut self) {
+                if let Some(current) = self.current.take() {
+                    current.pop_all((), &mut |(), _| ());
+                }
+                while let Some(current) = self.stack.pop() {
+                    current.pop_all((), &mut |(), _| ());
+                }
+            }
+        }
+
         let mut acc = init;
-        let popped = self.stack.pop_all();
-        while let Some(storage) = popped.pop() {
+        let mut exit_guard = ExitGuard {
+            stack: self.stack.pop_all(),
+            current: None,
+        };
+        while let Some(storage) = exit_guard.pop() {
             acc = storage.pop_all(acc, &mut fold);
         }
         self.primary_storage.pop_all(acc, &mut fold)
@@ -616,10 +644,12 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
                 return acc;
             }
 
-            let marked_for_removal = metadata | selected;
+            // `new_metadata` contains to-be-removed entries; however, it still prevents new
+            // entries from being inserted since `push` also checks `owned_bitmap`.
+            let new_metadata = metadata | selected;
             match self.metadata.compare_exchange_weak(
                 metadata,
-                marked_for_removal,
+                new_metadata,
                 Acquire,
                 Relaxed,
             ) {
