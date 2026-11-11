@@ -4,7 +4,6 @@ use std::ptr::NonNull;
 use super::Epoch;
 use super::collector::Collector;
 use super::link::DeferredClosure;
-use super::link::Link;
 
 /// [`Guard`] allows the user to read [`AtomicOwned`](super::AtomicOwned),
 /// [`AtomicShared`](super::AtomicShared), and [`AtomicRaw`](super::AtomicRaw) while keeping the
@@ -175,16 +174,6 @@ impl Guard {
     #[inline]
     pub fn defer_execute<F: Send + 'static + FnOnce()>(&self, f: F) {
         Collector::collect(self.collector_ptr, DeferredClosure::alloc(f));
-    }
-
-    /// Collects memory chunks into the thread-local private garbage collector.
-    pub(super) fn collect_private(&self, head: *mut Link, tail: *mut Link, len: usize, id: usize) {
-        Collector::collect_private(self.collector_ptr, head, tail, len, id);
-    }
-
-    /// Purges all memory regions from the thread-local private garbage collector.
-    pub(super) fn purge(&self, id: usize) {
-        Collector::purge(self.collector_ptr, id);
     }
 }
 
