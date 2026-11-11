@@ -3,7 +3,6 @@ use std::panic::catch_unwind;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::{Arc, OnceLock};
 
 use super::collector::{Collector, PrivateState};
 use super::link::Link;
@@ -39,8 +38,8 @@ use super::{Guard, Owned, Shared};
 /// [`collect_shared`](Self::collect_shared) for more safety notes.
 #[derive(Debug)]
 pub struct PrivateCollector {
-    /// Lazily allocated retirement state, shared by all threads accepting objects.
-    state: OnceLock<Arc<PrivateState>>,
+    /// Lazily acquired arena state. This collector owns it until close retires it.
+    state: AtomicPtr<PrivateState>,
     /// Backup garbage bag in case heap allocation fails.
     backup_garbage_bag: AtomicPtr<Link>,
 }
@@ -59,7 +58,7 @@ impl PrivateCollector {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: OnceLock::new(),
+            state: AtomicPtr::new(null_mut()),
             backup_garbage_bag: AtomicPtr::new(null_mut()),
         }
     }
@@ -145,9 +144,26 @@ impl PrivateCollector {
             self.export_then_splice(ptr)
         };
         if catch_unwind(|| {
-            self.state
-                .get_or_init(PrivateState::register)
-                .push(head, tail, guard.epoch());
+            let mut state = self.state.load(Acquire);
+            if state.is_null() {
+                let candidate = PrivateState::register();
+                match self
+                    .state
+                    .compare_exchange(null_mut(), candidate, Release, Acquire)
+                {
+                    Ok(_) => state = candidate,
+                    Err(actual) => {
+                        // A concurrent first retirement won publication. The registry
+                        // may already have exposed our candidate to a scanner, so retire
+                        // it through close instead of returning its slot immediately.
+                        unsafe { (*candidate).close(guard.collector_ptr()) };
+                        state = actual;
+                    }
+                }
+            }
+            // Safe borrowing excludes concurrent PrivateCollector::drop; the active
+            // guard also protects any registered state encountered during initialization.
+            unsafe { (*state).push(head, tail, guard.epoch()) };
             guard.set_has_garbage();
         })
         .is_err()
@@ -216,9 +232,12 @@ impl Default for PrivateCollector {
 impl Drop for PrivateCollector {
     #[inline]
     fn drop(&mut self) {
-        if let Some(state) = self.state.get() {
-            let _guard = Guard::new();
-            state.close();
+        let state = self.state.swap(null_mut(), Acquire);
+        if !state.is_null() {
+            let guard = Guard::new();
+            // This collector exclusively owns close. Existing scanners are protected
+            // until epoch reclamation invokes the arena-release callback.
+            unsafe { (*state).close(guard.collector_ptr()) };
         }
         let link = self.backup_garbage_bag.swap(null_mut(), Acquire);
         Collector::dealloc(link);

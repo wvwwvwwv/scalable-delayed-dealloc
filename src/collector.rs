@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::fence;
 use std::sync::atomic::{AtomicPtr, AtomicU8};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::fence;
@@ -45,10 +45,18 @@ pub(super) struct CollectorRoot {
     epoch: AtomicU8,
     /// Linked list head.
     head: AtomicPtr<Collector>,
-    /// Strong handles keep private states discoverable until synchronous close completes.
+    /// Arena-backed states remain discoverable until synchronous close completes.
     /// Lock order is registry -> state queues; neither lock survives a callback.
-    private_states: Mutex<BTreeMap<usize, Arc<PrivateState>>>,
+    private_states: Mutex<BTreeMap<usize, PrivateStatePtr>>,
 }
+
+/// Non-owning registry pointer; removal retires the state through epoch reclamation.
+#[derive(Clone, Copy)]
+struct PrivateStatePtr(*mut PrivateState);
+
+// SAFETY: PrivateState is synchronized internally. Registry snapshots are accessed
+// only by a pinned collector, and close retires states instead of freeing them.
+unsafe impl Send for PrivateStatePtr {}
 
 /// [`Defer`] executes a closure when the scope exits.
 struct Defer<T, F: FnOnce(T)> {
@@ -69,11 +77,15 @@ struct GarbageBag {
 struct CollectorAnchor;
 
 /// Private retirement ownership is independent of the thread accepting an object.
-#[derive(Debug)]
+#[repr(align(128))]
 pub(super) struct PrivateState {
     aging: [AtomicPtr<Link>; 4],
     queues: Mutex<PrivateQueues>,
     completed: Condvar,
+    /// Slot in the private-state arena, or `u8::MAX` for a heap allocation.
+    arena_slot: u8,
+    /// Retires the state itself after removal from the registry.
+    link: Link,
 }
 
 #[derive(Debug, Default)]
@@ -125,23 +137,60 @@ impl PrivateQueue {
 }
 
 impl PrivateState {
-    pub(super) fn register() -> Arc<Self> {
-        let state = Arc::new(Self {
-            aging: std::array::from_fn(|_| AtomicPtr::new(null_mut())),
-            queues: Mutex::new(PrivateQueues::default()),
+    /// Creates an unused arena state.
+    pub(super) const fn new() -> Self {
+        Self {
+            aging: [const { AtomicPtr::new(null_mut()) }; 4],
+            queues: Mutex::new(PrivateQueues {
+                ready: PrivateQueue { head: null_mut() },
+                in_flight: 0,
+                closing: false,
+            }),
             completed: Condvar::new(),
-        });
+            arena_slot: u8::MAX,
+            link: Link::new_unique(|ptr: *mut Link| {
+                arena::release_private(Link::cast::<Self>(ptr, offset_of!(Self, link)));
+            }),
+        }
+    }
+
+    /// Resets an exclusively owned state for arena reuse.
+    pub(super) fn reset(&mut self, arena_slot: u8) {
+        debug_assert!(
+            self.aging
+                .iter()
+                .all(|bucket| bucket.load(Relaxed).is_null())
+        );
+        self.queues.clear_poison();
+        let queues = self.queues.get_mut().unwrap();
+        debug_assert!(queues.ready.head.is_null());
+        debug_assert_eq!(queues.in_flight, 0);
+        queues.closing = false;
+        self.arena_slot = arena_slot;
+    }
+
+    /// Returns the arena block containing this state.
+    pub(super) const fn slot(&self) -> u8 {
+        self.arena_slot
+    }
+
+    pub(super) fn register() -> *mut Self {
+        let ptr = arena::acquire_private();
+        // Until registration succeeds, this state is exclusively owned and may be
+        // returned directly to the arena if primitive initialization or insertion panics.
+        let cleanup = Defer::new(ptr, arena::release_private);
+        let state = unsafe { &*ptr };
         // On platforms such as macOS these primitives allocate native storage lazily.
-        // Initialize before publication: an allocation failure here can fall back, but
-        // one during close or callback completion would strand already retired links.
+        // Initialize before publication, not during close or callback completion.
         {
             let _queues = state.queues.lock().unwrap();
             state.completed.notify_all();
         }
         GLOBAL_ROOT
             .private_states()
-            .insert(Arc::as_ptr(&state).addr(), Arc::clone(&state));
-        state
+            .insert(ptr.addr(), PrivateStatePtr(ptr));
+        std::mem::forget(cleanup);
+        ptr
     }
 
     /// Publish an intrusive chain without taking the ready/completion or registry lock.
@@ -198,7 +247,9 @@ impl PrivateState {
         }
     }
 
-    pub(super) fn close(self: &Arc<Self>) {
+    /// Drains retirement and schedules this state for epoch-safe arena release.
+    /// The caller must own the state and hold an active Guard until this returns.
+    pub(super) fn close(&self, this_ptr: NonNull<Collector>) {
         {
             let mut queues = self.queues.lock().unwrap();
             queues.closing = true;
@@ -209,9 +260,15 @@ impl PrivateState {
             }
         }
         self.drain(true);
-        GLOBAL_ROOT
-            .private_states()
-            .remove(&Arc::as_ptr(self).addr());
+        let ptr = ptr::from_ref(self).cast_mut();
+        GLOBAL_ROOT.private_states().remove(&ptr.addr());
+        // Snapshot readers may still hold this pointer. Return the arena slot only
+        // after they have left their guards, using the ordinary garbage bag.
+        Collector::collect(
+            this_ptr,
+            ptr.cast::<Link>()
+                .map_addr(|addr| addr + offset_of!(Self, link)),
+        );
     }
 }
 
@@ -686,7 +743,7 @@ impl Collector {
 impl CollectorRoot {
     /// Allocation failure can unwind during `BTreeMap` insertion or snapshot creation.
     /// The map remains valid, so poisoning must not disable all future reclamation.
-    fn private_states(&self) -> MutexGuard<'_, BTreeMap<usize, Arc<PrivateState>>> {
+    fn private_states(&self) -> MutexGuard<'_, BTreeMap<usize, PrivateStatePtr>> {
         self.private_states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -696,15 +753,21 @@ impl CollectorRoot {
     /// Visiting every state handles each eligible bucket before its next reuse.
     fn advance_private(&self, epoch: Epoch) {
         for state in self.private_states().values() {
-            state.advance(epoch);
+            // SAFETY: registration publishes initialized arena states; removal
+            // requires this same lock and release is delayed through an epoch bag.
+            unsafe { (*state.0).advance(epoch) };
         }
     }
 
-    /// Called after releasing the epoch-chain lock. Snapshot handles, not queue contents.
+    /// Called by a pinned collector after releasing the epoch-chain lock.
+    /// Snapshot pointers remain valid even if close removes and retires a state.
     fn reclaim_private(&self) -> bool {
-        let states: Vec<_> = self.private_states().values().cloned().collect();
+        let states: Vec<_> = self.private_states().values().copied().collect();
         let mut pending = false;
         for state in states {
+            // SAFETY: scan keeps its collector active throughout callbacks and
+            // metadata inspection; no retired state can be released in that interval.
+            let state = unsafe { &*state.0 };
             state.drain(false);
             let queues = state.queues.lock().unwrap();
             pending |= queues.in_flight != 0

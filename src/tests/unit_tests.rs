@@ -1,4 +1,3 @@
-use std::mem::size_of;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -15,7 +14,7 @@ use crate::{
     Shared, Stack, Tag, bag,
 };
 
-static_assertions::const_assert!(size_of::<PrivateCollector>() <= 24);
+static_assertions::assert_eq_size!(PrivateCollector, [usize; 2]);
 static_assertions::assert_impl_all!(PrivateCollector: RefUnwindSafe, Send, Sync, UnwindSafe);
 static_assertions::assert_eq_size!(Collector, [u64; 16]);
 static_assertions::assert_eq_align!(Link, usize);
@@ -859,6 +858,36 @@ fn local_collector_cadence_after_private_callback_retirement() {
     }
     assert_eq!(dropped.load(Relaxed), 1);
     drop(collector);
+}
+
+#[test]
+fn private_collector_arena_first_publication() {
+    let collector = Arc::new(PrivateCollector::new());
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(8));
+    let workers: Vec<_> = (0..8)
+        .map(|_| {
+            let collector = collector.clone();
+            let dropped = dropped.clone();
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                let owned = Owned::new(PrivateDropCount(dropped));
+                let guard = Guard::new();
+                barrier.wait();
+                // Concurrent first retirements may acquire multiple candidate states.
+                // Only the published winner accepts garbage; losers retire safely.
+                unsafe { collector.collect_owned(owned, &guard) };
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    drop(collector);
+    assert_eq!(dropped.load(Relaxed), 8);
+    for _ in 0..8 {
+        Guard::new().accelerate();
+    }
 }
 
 #[test]
