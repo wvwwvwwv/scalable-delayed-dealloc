@@ -144,6 +144,7 @@ impl<T> Queue<T> {
     ///
     /// `T::drop` can be run after the [`Queue`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
+    /// Deferred destruction must also be safe on an arbitrary reclaiming thread.
     ///
     /// # Examples
     ///
@@ -176,6 +177,7 @@ impl<T> Queue<T> {
     ///
     /// `T::drop` can be run after the [`Queue`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
+    /// Deferred destruction must also be safe on an arbitrary reclaiming thread.
     ///
     /// # Examples
     ///
@@ -226,7 +228,7 @@ impl<T> Queue<T> {
 
     /// Pops the oldest entry if the entry satisfies the given condition.
     ///
-    /// Returns `None` if the [`Queue`] is empty.
+    /// Returns `Ok(None)` if the [`Queue`] is empty.
     ///
     /// # Errors
     ///
@@ -301,7 +303,7 @@ impl<T> Queue<T> {
     /// Returns the number of entries in the [`Queue`].
     ///
     /// This method iterates over all the entries in the [`Queue`] to count them; therefore, its
-    /// time complexity is `O(N)`.
+    /// time complexity is `O(N)`. Concurrent changes are not observed as a snapshot.
     ///
     /// # Examples
     ///
@@ -342,7 +344,7 @@ impl<T> Queue<T> {
         self.peek_with(|e| e.is_none())
     }
 
-    /// Returns an [`Iter`].
+    /// Returns an oldest-first [`Iter`] without snapshot guarantees.
     ///
     /// # Examples
     ///

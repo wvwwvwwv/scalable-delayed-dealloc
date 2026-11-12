@@ -29,7 +29,7 @@ fn ebr_single_threaded() {
     // It is possible to read the memory owned by `r`.
     assert!(p.as_ref().is_some());
 
-    // Dropping guard immediately invalidates `p`.
+    // Dropping `guard` ends `p`'s protected lifetime; reclamation may happen later.
     drop(guard);
 
     while DROP_CNT.load(Relaxed) != 1 {

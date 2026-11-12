@@ -4,7 +4,7 @@ use std::ptr;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering;
 
-/// [`Link`] is an intrusive linked list of memory chunks.
+/// [`Link`] stores queue linkage or a reference count alongside a reclamation function.
 pub(super) struct Link {
     /// Next [`Link`] pointer or reference counter.
     next_or_ref: AtomicPtr<()>,
@@ -63,7 +63,7 @@ impl Link {
         self.next_or_ref.store(next_ptr.cast::<()>(), mo);
     }
 
-    /// Casts the pointer to a different type.
+    /// Returns a pointer to the enclosing value using the link field's offset.
     #[inline]
     pub(super) fn cast<T>(ptr: *mut Link, offset: usize) -> *mut T {
         #[allow(clippy::cast_ptr_alignment)]

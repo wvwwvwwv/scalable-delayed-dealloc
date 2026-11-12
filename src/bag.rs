@@ -14,9 +14,8 @@ use super::{Guard, LinkedEntry, LinkedList, Stack};
 
 /// [`Bag`] is a lock-free concurrent unordered instance container.
 ///
-/// [`Bag`] is a linearizable concurrent instance container where `ARRAY_LEN` instances are stored
-/// in a fixed-size array, and the rest are managed by its backup container; this makes a [`Bag`]
-/// especially efficient if the expected number of instances does not exceed `ARRAY_LEN`.
+/// [`Bag`] stores up to `ARRAY_LEN` instances in a fixed-size array and manages overflow in a
+/// backup container; it is especially efficient when the expected count does not exceed `ARRAY_LEN`.
 ///
 /// `ARRAY_LEN` must be between `1` and `usize::BITS / 2`, inclusive. The maximum is the default.
 #[derive(Debug)]
@@ -51,8 +50,10 @@ struct Storage<T, const ARRAY_LEN: usize> {
     /// Storage metadata.
     ///
     /// The layout of the metadata is:
-    /// - Upper `usize::BITS / 2` bits: initialization bitmap.
-    /// - Lower `usize::BITS / 2` bits: owned state bitmap.
+    /// - Bits `ARRAY_LEN..2 * ARRAY_LEN`: initialization bitmap.
+    /// - Bits `0..ARRAY_LEN`: slot ownership bitmap.
+    ///
+    /// Any higher bits are unused.
     ///
     /// The metadata represents four possible states of a storage slot.
     /// - `!instantiated && !owned`: initial state.
@@ -251,7 +252,7 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
     /// Returns the number of entries in the [`Bag`].
     ///
     /// This method iterates over all entry arrays in the [`Bag`] to count the number of entries;
-    /// therefore, its time complexity is `O(N)`.
+    /// therefore, its time complexity is `O(N)`. Concurrent changes are not observed as a snapshot.
     ///
     /// # Examples
     ///

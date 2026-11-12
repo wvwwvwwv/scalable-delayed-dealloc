@@ -17,10 +17,7 @@ pub struct Shared<T> {
 impl<T: Send + 'static> Shared<T> {
     /// Creates a new [`Shared`].
     ///
-    /// The type of the instance must be determined at compile time and must not contain non-static
-    /// references, as the instance can theoretically live as long as the process. For instance,
-    /// `struct Disallowed<'l, T>(&'l T)` is not safe if it implements [`Drop`] because [`drop`] can
-    /// be run after `'l`.
+    /// `T` must be `'static` because reclamation may be delayed until process shutdown.
     ///
     /// `T` needs to be [`Send`] because the instance may be reclaimed, and therefore dropped, by a
     /// different thread than the one that released the last strong reference.
@@ -62,13 +59,13 @@ impl<T: Send + 'static> Shared<T> {
 }
 
 impl<T> Shared<T> {
-    /// Asserts that the type does not implement [`Drop`].
+    /// Asserts that `T` requires no drop glue.
     const ASSERT_NO_DROP: () = assert!(!needs_drop::<T>());
 
     /// Creates a new [`Shared`].
     ///
-    /// The type does not need a `'static` lifetime because it does not implement [`Drop`], and its
-    /// instances will not be accessed after their lifetime ends.
+    /// `T` need not be `'static`, but [`needs_drop`] must be `false`, including for its fields.
+    /// Its references must not be accessed after their lifetimes end.
     ///
     /// # Examples
     ///
@@ -124,6 +121,7 @@ impl<T> Shared<T> {
     /// if `T::drop` does not access short-lived data or [`needs_drop`] is `false` for `T`.
     /// Otherwise, the instance must be manually dropped by invoking [`Self::drop_in_place`] within
     /// the lifetime of `T`.
+    /// Deferred destruction must also be safe on an arbitrary reclaiming thread.
     ///
     /// # Examples
     ///
@@ -211,8 +209,8 @@ impl<T> Shared<T> {
     ///
     /// # Safety
     ///
-    /// The method is `unsafe` since there can be a [`Ptr`] to the instance without holding a
-    /// strong reference.
+    /// Guarded pointers need not hold strong references; the caller must prevent any other access
+    /// while the returned mutable reference is in use.
     ///
     /// # Examples
     ///
@@ -268,7 +266,7 @@ impl<T> Shared<T> {
         RefCounted::inst_non_null_ptr(self.ptr)
     }
 
-    /// Releases the strong reference by passing `self` to the given [`Guard`].
+    /// Releases this strong reference, retiring the instance if it was the last.
     ///
     /// Returns `true` if the last reference was released.
     ///

@@ -245,9 +245,11 @@ impl<T> AtomicRaw<T> {
     /// pointer held before the update. If the closure returns `None`, the update is not performed
     /// and the current value is returned as an `Err(prev_ptr)`.
     ///
+    /// Retries the closure if concurrent updates change the pointer; it may run more than once.
+    ///
     /// # Errors
     ///
-    /// Returns the previous [`RawPtr`] if the closure returned `None`, wrapped in `Err`.
+    /// Returns the observed current [`RawPtr`] in `Err` if the closure returns `None`.
     ///
     /// # Examples
     ///
@@ -299,7 +301,7 @@ impl<T> AtomicRaw<T> {
     ///
     /// # Errors
     ///
-    /// Returns the previous [`RawPtr`] if the supplied [`RawPtr`] did not match `current`, wrapped in `Err`.
+    /// Returns the observed current [`RawPtr`] in `Err` if the comparison fails.
     ///
     /// # Examples
     ///
@@ -314,11 +316,11 @@ impl<T> AtomicRaw<T> {
     /// let ptr = owned.into_raw();
     ///
     /// assert_eq!(
-    ///     unsafe { atomic_raw.compare_exchange(ptr, RawPtr::null(), Relaxed, Relaxed, &guard) },
+    ///     atomic_raw.compare_exchange(ptr, RawPtr::null(), Relaxed, Relaxed, &guard),
     ///     Err(RawPtr::null())
     /// );
     /// assert_eq!(
-    ///     unsafe { atomic_raw.compare_exchange(RawPtr::null(), ptr, Relaxed, Relaxed, &guard) },
+    ///     atomic_raw.compare_exchange(RawPtr::null(), ptr, Relaxed, Relaxed, &guard),
     ///     Ok(RawPtr::null())
     /// );
     /// drop(unsafe { Owned::from_raw(ptr) });

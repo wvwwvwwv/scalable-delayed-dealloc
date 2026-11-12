@@ -1,9 +1,10 @@
 /// [`Epoch`] represents a unit of time that governs the lifetime of retired memory regions.
 ///
-/// The global epoch cycles through `64` [`Epoch`] values in the range `[0..63]` instead of
-/// monotonically increasing, which reduces the memory footprint of [`Epoch`] values.
+/// The global epoch cycles through `64` [`Epoch`] values in the inclusive range `0..=63`
+/// instead of monotonically increasing, reducing the memory footprint of [`Epoch`] values.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Epoch {
+    /// Wrapping global epoch value.
     value: u8,
 }
 
@@ -11,10 +12,9 @@ impl Epoch {
     /// The number of epoch values the global epoch cycles through.
     pub(super) const NUM_EPOCHS: u8 = 64;
 
-    /// Returns a future [`Epoch`] by which the current readers will no longer be active.
+    /// Returns the value three epoch advances after `self`, wrapping around if necessary.
     ///
-    /// Since the current [`Epoch`] may lag behind the global epoch value by `1`, this method
-    /// returns an [`Epoch`] three epochs ahead of `self`.
+    /// This computes a generation boundary; it does not advance the global epoch or wait for readers.
     ///
     /// # Examples
     ///
@@ -32,13 +32,11 @@ impl Epoch {
         self.next().next().next()
     }
 
-    /// Checks if the given [`Epoch`] is in the same generation as the current [`Epoch`].
+    /// Checks whether `other` equals `self` or either of its next two epoch values.
     ///
-    /// This operation is not commutative; for example, `a.in_same_generation(b)` may return a
-    /// different result than `b.in_same_generation(a)`. This method returns `true` if the given
-    /// [`Epoch`] is the same as, the next after, or two epochs after the current one. When this
-    /// method returns `false`, it means that a memory region retired in the current [`Epoch`] will
-    /// no longer be reachable in the given [`Epoch`].
+    /// This comparison is directional and uses wrapping epoch values, so it is not commutative.
+    /// A `false` result alone does not prove reclamation safety: `other` may be an older epoch
+    /// or a value computed without observing global epoch progress.
     ///
     /// # Examples
     ///

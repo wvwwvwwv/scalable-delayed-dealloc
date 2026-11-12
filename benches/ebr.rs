@@ -6,6 +6,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use sdd::{Guard, Owned, PrivateCollector, Shared};
 
 fn guard_accelerate(c: &mut Criterion) {
+    // The outer guard keeps acceleration from triggering a full scan.
     let _guard = Guard::new();
     c.bench_function("EBR: accelerate", |b| {
         b.iter(|| {
@@ -82,6 +83,7 @@ fn private_collector_push(c: &mut Criterion) {
                 owned_vec.push(Owned::new(()));
             }
             let guard = Guard::new();
+            // Time publication only; allocation and reclamation are outside this interval.
             let start = Instant::now();
             while let Some(owned) = owned_vec.pop() {
                 unsafe {
@@ -104,6 +106,7 @@ fn test_traverse(n: usize, iter: u64) -> Duration {
         threads.push(thread::spawn(move || {
             let guard = Guard::new();
             drop(guard);
+            // Keep this inactive collector registered throughout the timed scans.
             barrier.wait();
             barrier.wait();
         }));

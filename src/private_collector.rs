@@ -1,11 +1,10 @@
-use std::alloc::{Layout, alloc, dealloc};
 use std::mem::forget;
 use std::panic::catch_unwind;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
-use super::collector::Collector;
+use super::collector::{Collector, PrivateState};
 use super::link::Link;
 use super::ref_counted::RefCounted;
 use super::{Guard, Owned, Shared};
@@ -15,7 +14,23 @@ use super::{Guard, Owned, Shared};
 /// When the [`PrivateCollector`] is dropped, it performs an aggressive reclamation; it deallocates
 /// all remaining memory chunks that it has collected in its lifetime without ensuring that there
 /// are no active [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointing to any of the memory
-/// chunks.
+/// chunks. Queued instances become eligible for periodic reclamation after three global epoch
+/// advances from their retirement epoch; contention may delay reclamation further. Retirement state
+/// is shared across threads and allocated lazily; subsequent publication uses lock-free insertion.
+///
+/// Drop acquires the queue mutex, waits for ongoing destruction, and drains remaining instances.
+/// Destructors run under that mutex, but never under the collector-chain lock; scanners use `try_lock`.
+/// Unwinding destructor panics are caught, but may leave the affected allocation unreclaimed.
+///
+/// # Recursive reclamation
+///
+/// Destructors may collect additional instances and drop other private collectors, provided their
+/// synchronous destruction dependencies are acyclic. A destructor must not drop its own collecting
+/// private collector (including its last owning `Arc`), directly or through other destructors.
+/// For example, an X-collected instance dropping Y, whose collected instance drops X, deadlocks when
+/// X waits for the original destructor to finish. Waiting for a thread whose private-collector
+/// drop waits for the current destructor likewise deadlocks. These cycles are not detected.
+/// Ordering between destructors executing on different threads is unspecified.
 ///
 /// # Safety
 ///
@@ -24,11 +39,9 @@ use super::{Guard, Owned, Shared};
 /// [`collect_shared`](Self::collect_shared) for more safety notes.
 #[derive(Debug)]
 pub struct PrivateCollector {
-    /// Identifier.
-    ///
-    /// The memory address of the [`u8`] instance is used as its identifier.
-    id: AtomicPtr<u8>,
-    /// Backup garbage bag in case heap allocation fails.
+    /// Lazily acquired arena state, closed on drop and retired by a scanner.
+    state: AtomicPtr<PrivateState>,
+    /// Backup garbage bag used if retirement-state initialization unwinds.
     backup_garbage_bag: AtomicPtr<Link>,
 }
 
@@ -46,7 +59,7 @@ impl PrivateCollector {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            id: AtomicPtr::new(null_mut()),
+            state: AtomicPtr::new(null_mut()),
             backup_garbage_bag: AtomicPtr::new(null_mut()),
         }
     }
@@ -126,53 +139,37 @@ impl PrivateCollector {
     /// Pushes a [`Link`] into the garbage collector.
     #[inline]
     fn push(&self, ptr: *mut Link, guard: &Guard) {
-        let (head, tail, len) = if self.backup_garbage_bag.load(Relaxed).is_null() {
-            (ptr, ptr, 1)
+        let (head, tail) = if self.backup_garbage_bag.load(Relaxed).is_null() {
+            (ptr, ptr)
         } else {
             self.export_then_splice(ptr)
         };
         if catch_unwind(|| {
-            let id = self.id();
-            guard.collect_private(head, tail, len, id);
+            let mut state = self.state.load(Acquire);
+            if state.is_null() {
+                let candidate = PrivateState::register();
+                match self
+                    .state
+                    .compare_exchange(null_mut(), candidate, Release, Acquire)
+                {
+                    Ok(_) => state = candidate,
+                    Err(actual) => {
+                        // A concurrent first retirement won publication. The private-state
+                        // chain may already expose our candidate, so close it and let a
+                        // scanner retire it instead of returning its slot immediately.
+                        unsafe { (*candidate).close() };
+                        state = actual;
+                    }
+                }
+            }
+            // Safe borrowing excludes concurrent PrivateCollector::drop; the active
+            // guard also protects any registered state encountered during initialization.
+            unsafe { (*state).push(head, tail, guard.epoch()) };
+            guard.set_has_garbage();
         })
         .is_err()
         {
             self.fallback(head, tail);
-        }
-    }
-
-    /// Returns the identifier.
-    #[inline]
-    fn id(&self) -> usize {
-        let id = self.id.load(Relaxed);
-        if id.is_null() {
-            self.alloc_id()
-        } else {
-            id.addr()
-        }
-    }
-
-    /// Allocates an identifier.
-    #[cold]
-    #[inline(never)]
-    fn alloc_id(&self) -> usize {
-        let new_id = unsafe { alloc(Layout::new::<u8>()) };
-        assert!(!new_id.is_null(), "Memory allocation failed");
-        unsafe {
-            new_id.write(0);
-        }
-
-        match self
-            .id
-            .compare_exchange(null_mut(), new_id, Release, Relaxed)
-        {
-            Ok(_) => new_id.addr(),
-            Err(id) => {
-                unsafe {
-                    dealloc(new_id, Layout::new::<u8>());
-                }
-                id.addr()
-            }
         }
     }
 
@@ -191,12 +188,10 @@ impl PrivateCollector {
         debug_assert!(result);
     }
 
-    /// Exports memory chunks in the backup garbage bag and splices the supplied pointer.
-    ///
-    /// Returns the head, tail, and length of the linked list.
+    /// Detaches backup garbage, appends the supplied link, and returns the chain's head and tail.
     #[cold]
     #[inline(never)]
-    fn export_then_splice(&self, ptr: *mut Link) -> (*mut Link, *mut Link, usize) {
+    fn export_then_splice(&self, ptr: *mut Link) -> (*mut Link, *mut Link) {
         #[allow(deprecated)]
         let Ok(head) = self
             .backup_garbage_bag
@@ -208,22 +203,20 @@ impl PrivateCollector {
                 }
             })
         else {
-            return (ptr, ptr, 1);
+            return (ptr, ptr);
         };
 
         let mut tail = head;
-        let mut link_len = 2;
         loop {
             let next = unsafe { (*tail).next_ptr(Relaxed) };
             if next.is_null() {
                 break;
             }
-            link_len += 1;
             tail = next;
         }
         unsafe {
             (*tail).set_next_ptr(ptr, Relaxed);
-            (head, ptr, link_len)
+            (head, ptr)
         }
     }
 }
@@ -238,13 +231,12 @@ impl Default for PrivateCollector {
 impl Drop for PrivateCollector {
     #[inline]
     fn drop(&mut self) {
-        let id = self.id.swap(null_mut(), Acquire);
-        if !id.is_null() {
-            let guard = Guard::new();
-            guard.purge(id.addr());
-            unsafe {
-                dealloc(id, Layout::new::<u8>());
-            }
+        let state = self.state.swap(null_mut(), Acquire);
+        if !state.is_null() {
+            let _guard = Guard::new();
+            // This collector exclusively owns close. Existing scanners are protected
+            // until epoch reclamation invokes the arena-release callback.
+            unsafe { (*state).close() };
         }
         let link = self.backup_garbage_bag.swap(null_mut(), Acquire);
         Collector::dealloc(link);

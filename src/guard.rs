@@ -4,17 +4,17 @@ use std::ptr::NonNull;
 use super::Epoch;
 use super::collector::Collector;
 use super::link::DeferredClosure;
-use super::link::Link;
 
 /// [`Guard`] allows the user to read [`AtomicOwned`](super::AtomicOwned),
 /// [`AtomicShared`](super::AtomicShared), and [`AtomicRaw`](super::AtomicRaw) while keeping the
 /// underlying instance pinned in the current thread.
 ///
-/// [`Guard`] internally prevents the global epoch from advancing past the value announced by
-/// the current thread, thereby preventing reachable instances in the thread from being garbage
-/// collected.
+/// An active guard pins the epoch announced by its thread. The global epoch may advance once,
+/// but cannot advance again until that thread drops all its guards and becomes quiescent.
+/// This prevents reclamation of retired memory still reachable through the guard.
 #[derive(Debug)]
 pub struct Guard {
+    /// Thread-local collector pinned by this guard.
     collector_ptr: NonNull<Collector>,
 }
 
@@ -40,14 +40,11 @@ impl Guard {
         Self { collector_ptr }
     }
 
-    /// Returns the epoch currently witnessed by the thread.
+    /// Returns the current global epoch while this guard keeps the thread pinned.
     ///
-    /// This method can be used to determine whether a retired memory region is potentially
-    /// reachable. A memory region retired in a witnessed [`Epoch`] can be deallocated only after
-    /// the thread has observed three subsequent epochs. For instance, if the witnessed epoch
-    /// value is `1` while the global epoch is `2`, and an instance is retired in the same thread,
-    /// that instance can be dropped when the thread witnesses epoch `4`, which is three epochs
-    /// away from `1`.
+    /// The returned epoch can be one advance ahead of the thread's announced epoch.
+    /// Normal garbage bags require three rotations across observed epochs before reclamation;
+    /// the value returned here does not itself guarantee destruction.
     ///
     /// # Examples
     ///
@@ -175,16 +172,6 @@ impl Guard {
     #[inline]
     pub fn defer_execute<F: Send + 'static + FnOnce()>(&self, f: F) {
         Collector::collect(self.collector_ptr, DeferredClosure::alloc(f));
-    }
-
-    /// Collects memory chunks into the thread-local private garbage collector.
-    pub(super) fn collect_private(&self, head: *mut Link, tail: *mut Link, len: usize, id: usize) {
-        Collector::collect_private(self.collector_ptr, head, tail, len, id);
-    }
-
-    /// Purges all memory regions from the thread-local private garbage collector.
-    pub(super) fn purge(&self, id: usize) {
-        Collector::purge(self.collector_ptr, id);
     }
 }
 
