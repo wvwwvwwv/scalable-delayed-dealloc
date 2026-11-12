@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.9.0
+## 4.9.0 - 4.9.1
 
 * API update: `{AtomicOwned, AtomicShared, Owned, Shared}::{new, new_with}` and `{Queue, Stack}::{push, push_if}` now require `T: Send`, since the contained instance may be dropped on an arbitrary thread: [`#16`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/16).
 * API update: the `{AtomicOwned, AtomicShared}::update_tag_if` methods now require a reference to a `Guard`.
