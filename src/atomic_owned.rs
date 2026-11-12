@@ -23,10 +23,7 @@ pub type OwnedPtrPair<'g, T> = (Option<Owned<T>>, Ptr<'g, T>);
 impl<T: Send + 'static> AtomicOwned<T> {
     /// Creates a new [`AtomicOwned`] from an instance of `T`.
     ///
-    /// The type of the instance must be determined at compile time and must not contain non-static
-    /// references, as the instance can theoretically live as long as the process. For instance,
-    /// `struct Disallowed<'l, T>(&'l T)` is not safe if it implements [`Drop`] because [`drop`] can
-    /// be run after `'l`.
+    /// `T` must be `'static` because reclamation may be delayed until process shutdown.
     ///
     /// `T` needs to be [`Send`] because the instance may be reclaimed, and therefore dropped, by a
     /// different thread than the one that dropped the owner.

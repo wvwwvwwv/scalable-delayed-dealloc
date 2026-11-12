@@ -5,7 +5,7 @@
 
 A scalable lock-free delayed memory reclaimer that emulates garbage collection by tracking memory reachability.
 
-The delayed deallocation algorithm is based on a variant of epoch-based reclamation where retired memory chunks are temporarily kept in thread-local storage until they are no longer reachable. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users will find `sdd` more straightforward to use as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire the contained value when the last reference is dropped.
+The delayed deallocation algorithm is based on a variant of epoch-based reclamation. Ordinary retirement uses thread-local queues; `PrivateCollector` uses shared retirement states and supports synchronous reclamation on drop. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users will find `sdd` more straightforward to use as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire the contained value when the last reference is dropped.
 
 ## Features
 
@@ -128,7 +128,7 @@ drop(private_collector);
 
 ## Memory Overhead
 
-Retired instances are stored in intrusive queues in thread-local storage, requiring additional space for `(AtomicPtr<()> /* next */, fn(*mut ()) /* drop */)` per instance.
+Managed allocations store an intrusive link alongside the value: an `AtomicPtr<()>` for linking or reference counting and a deallocation function pointer. Ordinary retirement queues are thread-local; private retirement queues belong to shared `PrivateCollector` states.
 
 ## Performance
 
@@ -179,7 +179,7 @@ assert!(head.next_ptr(Relaxed, &guard).is_null());
 
 ### `Bag`
 
-[`Bag`](#bag) is a concurrent lock-free unordered container that is completely opaque, disallowing access to contained instances until they are popped. It is especially efficient when the number of contained instances is maintained under `ARRAY_LEN` (default: `usize::BITS / 2`).
+[`Bag`](#bag) is a concurrent lock-free unordered container that is completely opaque, disallowing access to contained instances until they are popped. It is especially efficient when the number of contained instances does not exceed `ARRAY_LEN` (default: `usize::BITS / 2`).
 
 ```rust
 use sdd::Bag;
@@ -227,4 +227,4 @@ assert!(stack.pop().is_none());
 
 ## [Changelog](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/src/branch/main/CHANGELOG.md)
 
-[^1]: `PrivateCollector` is not lock-free, though the lock is not contended.
+[^1]: `PrivateCollector` uses a queue mutex while running destructors. Scanners skip contended queues without waiting; dropping a private collector waits for ongoing destruction to finish.

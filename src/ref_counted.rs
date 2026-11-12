@@ -32,9 +32,7 @@ impl<T> RefCounted<T> {
         }
     }
 
-    /// Creates a new [`RefCounted`] that disallows reference counting.
-    ///
-    /// The reference counter field is never used until the instance is retired.
+    /// Creates a uniquely owned [`RefCounted`] whose link becomes queue linkage on retirement.
     #[inline]
     pub(super) fn new_unique<F: FnOnce() -> T>(f: F) -> NonNull<RefCounted<T>> {
         unsafe {

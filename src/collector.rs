@@ -48,7 +48,7 @@ pub(super) struct CollectorRoot {
     private_states: AtomicPtr<PrivateState>,
 }
 
-/// Private retirement ownership is independent of the thread accepting an object.
+/// Private retirement ownership is independent of the thread accepting an instance.
 #[repr(align(128))]
 pub(super) struct PrivateState {
     /// Retired links grouped by epoch.
@@ -121,7 +121,7 @@ impl Collector {
         self.arena_slot = arena_slot;
     }
 
-    /// Returns the slot ID in the arena allocator.
+    /// Returns the arena block index, or `u8::MAX` for a heap allocation.
     #[inline]
     pub(super) const fn slot(&self) -> u8 {
         self.arena_slot
@@ -283,7 +283,7 @@ impl Collector {
         }
     }
 
-    /// Deallocates a link chain and returns the number of reclaimed chunks.
+    /// Attempts reclamation of a link chain and returns the number of processed links.
     pub(super) fn dealloc(mut link: *mut Link) -> usize {
         let mut link_len = 0;
         while !link.is_null() {
@@ -500,7 +500,7 @@ impl Collector {
         }
     }
 
-    /// Acquires the lock on the collector chain.
+    /// Tries to lock the collector chain, returning its untagged head on success.
     #[inline]
     fn lock_chain() -> Result<*mut Self, *mut Self> {
         #[allow(deprecated)]
@@ -558,7 +558,7 @@ impl CollectorRoot {
         }
     }
 
-    /// With the chain locked, retires closed states and optionally processes eligible buckets.
+    /// Processes private states under the chain lock; returns whether scanned states remain.
     fn scan_private(&self, this_ptr: NonNull<Collector>, epoch: Option<Epoch>) -> bool {
         debug_assert!(
             matches!(
@@ -622,7 +622,7 @@ impl CollectorRoot {
         pending
     }
 
-    /// Gets the head of the [`Collector`] linked list.
+    /// Returns the untagged head of the collector chain.
     #[inline]
     fn head(&self) -> *mut Collector {
         Tag::unset_tag(self.collectors.load(Acquire)).cast_mut()
@@ -661,7 +661,7 @@ impl PrivateState {
         self.arena_slot = arena_slot;
     }
 
-    /// Returns the arena block containing this state.
+    /// Returns the arena block index, or `u8::MAX` for a heap allocation.
     #[inline]
     pub(super) const fn slot(&self) -> u8 {
         self.arena_slot
@@ -960,7 +960,6 @@ static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
 mod tests {
     use super::*;
 
-    /// Detaches test retirement bags and counts their links without freeing them.
     fn retired_count(this_ptr: NonNull<Collector>) -> usize {
         let mut count = 0;
         // The test exclusively owns this collector and all its retired states.
@@ -984,7 +983,7 @@ mod tests {
         }
 
         let callbacks: [fn(*mut Link); 2] = [
-            |_| panic!("retired object destructor"),
+            |_| panic!("retired instance destructor"),
             |_| std::panic::panic_any(PanicOnDrop),
         ];
         for callback in callbacks {
@@ -1034,8 +1033,6 @@ mod tests {
 
     #[test]
     fn private_chain_unlinks_closed_nodes() {
-        // An isolated, locked root makes ordering deterministic. The states and
-        // collector are owned by this test; retired links are inspected, not freed.
         let root = CollectorRoot::default();
         root.collectors.store(
             Tag::update_tag(null::<Collector>(), Tag::First).cast_mut(),

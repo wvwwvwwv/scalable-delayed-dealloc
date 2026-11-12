@@ -13,7 +13,8 @@ struct OOMAllocator;
 
 unsafe impl GlobalAlloc for OOMAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // This does not work nicely in the release mode.
+        // Legacy allocator panic injection violates GlobalAlloc's no-unwind contract.
+        // It may abort in debug or release builds rather than simulate recoverable OOM.
         panic_if(|| rand::random::<u32>().is_multiple_of(2 + PANIC_COUNT.load(Relaxed)));
         unsafe { System.alloc(layout) }
     }

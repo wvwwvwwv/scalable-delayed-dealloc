@@ -7,9 +7,7 @@ use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
 use super::collector::{Collector, PrivateState};
 
-/// Acquires or allocates a [`Collector`].
-///
-/// If the global arena is full, this function allocates a new [`Collector`] on the heap.
+/// Acquires a [`Collector`] from the arena, falling back to the heap if the arena is full.
 pub(super) fn acquire() -> *mut Collector {
     // Try to acquire a slot in the global arena.
     for (arena_slot, bitmap) in GLOBAL_COLLECTOR_ARENA.0.iter().enumerate() {
@@ -133,8 +131,7 @@ pub(super) fn acquire_private() -> *mut PrivateState {
     }
 }
 
-/// Releases an exclusively owned, empty [`PrivateState`].
-/// Registered states must first be closed and pass through epoch reclamation.
+/// Releases an exclusively owned, empty [`PrivateState`] after it is unlinked and safe to reclaim.
 pub(super) fn release_private(ptr: *mut PrivateState) {
     let slot = unsafe { (*ptr).slot() };
     if slot == u8::MAX {
@@ -167,7 +164,9 @@ fn release_private_slot(arena_slot: usize, state_slot: usize) {
 
 /// An unpublished private-state slot, returned on allocation unwind.
 struct PrivateReservation {
+    /// Arena block containing the reservation.
     arena_slot: usize,
+    /// Reserved state slot within the block.
     state_slot: usize,
 }
 
@@ -189,9 +188,7 @@ struct CollectorArena([Collector; usize::BITS as usize]);
 struct Bitmap(AtomicUsize);
 
 impl Bitmap {
-    /// Acquires a slot.
-    ///
-    /// Returns `u8::MAX` if there are no free slots.
+    /// Acquires a slot, returning `u8::MAX` if none is free.
     #[inline]
     fn acquire_slot(&self) -> u8 {
         let mut free_slot = 0;
@@ -218,10 +215,7 @@ impl Bitmap {
         u8::MAX
     }
 
-    /// Releases the slot.
-    ///
-    /// Returns `true` if the bitmap has become empty; the bitmap is marked fully occupied instead
-    /// to prevent other threads from acquiring slots until [`Self::reset`] is called.
+    /// Releases a slot; if empty, returns `true` and blocks acquisitions until [`Self::reset`].
     #[inline]
     fn release_slot(&self, slot: usize) -> bool {
         debug_assert!(slot < usize::BITS as usize);
@@ -293,11 +287,9 @@ mod tests {
                 .iter()
                 .any(|ptr| unsafe { (**ptr).slot() == u8::MAX })
         );
-        // Release in reverse order, covering both heap allocations and arena blocks.
         for ptr in states.into_iter().rev() {
             release_private(ptr);
         }
-        // Reacquisition after freeing blocks must yield usable, reset states.
         let ptr = acquire_private();
         release_private(ptr);
     }

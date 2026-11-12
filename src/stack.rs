@@ -133,6 +133,7 @@ impl<T> Stack<T> {
     ///
     /// `T::drop` can be run after the [`Stack`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
+    /// Deferred destruction must also be safe on an arbitrary reclaiming thread.
     ///
     /// # Examples
     ///
@@ -165,6 +166,7 @@ impl<T> Stack<T> {
     ///
     /// `T::drop` can be run after the [`Stack`] is dropped; therefore, it is safe only if `T::drop`
     /// does not access short-lived data or [`std::mem::needs_drop`] is `false` for `T`.
+    /// Deferred destruction must also be safe on an arbitrary reclaiming thread.
     ///
     /// # Examples
     ///
@@ -248,7 +250,7 @@ impl<T> Stack<T> {
 
     /// Pops the newest entry if the entry satisfies the given condition.
     ///
-    /// Returns `None` if the [`Stack`] is empty.
+    /// Returns `Ok(None)` if the [`Stack`] is empty.
     ///
     /// # Errors
     ///
@@ -320,7 +322,7 @@ impl<T> Stack<T> {
     /// Returns the number of entries in the [`Stack`].
     ///
     /// This method iterates over all the entries in the [`Stack`] to count them; therefore, its
-    /// time complexity is `O(N)`.
+    /// time complexity is `O(N)`. Concurrent changes are not observed as a snapshot.
     ///
     /// # Examples
     ///
@@ -363,7 +365,7 @@ impl<T> Stack<T> {
             .is_null()
     }
 
-    /// Returns an [`Iter`].
+    /// Returns a newest-first [`Iter`] without snapshot guarantees.
     ///
     /// # Examples
     ///

@@ -14,19 +14,20 @@ use super::{Guard, Owned, Shared};
 /// When the [`PrivateCollector`] is dropped, it performs an aggressive reclamation; it deallocates
 /// all remaining memory chunks that it has collected in its lifetime without ensuring that there
 /// are no active [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointing to any of the memory
-/// chunks. Queued objects also become eligible for periodic reclamation after three global epoch
-/// advances from their retirement epoch. Retirement state is shared across threads and allocated
-/// lazily; subsequent retirement publication uses lock-free insertion with no extra allocation.
+/// chunks. Queued instances become eligible for periodic reclamation after three global epoch
+/// advances from their retirement epoch; contention may delay reclamation further. Retirement state
+/// is shared across threads and allocated lazily; subsequent publication uses lock-free insertion.
 ///
-/// Drop drains queued objects and waits for destructors already executing on other threads.
-/// Neither metadata nor registry locks are held while running destructors.
+/// Drop acquires the queue mutex, waits for ongoing destruction, and drains remaining instances.
+/// Destructors run under that mutex, but never under the collector-chain lock; scanners use `try_lock`.
+/// Unwinding destructor panics are caught, but may leave the affected allocation unreclaimed.
 ///
 /// # Recursive reclamation
 ///
-/// Destructors may collect additional objects and drop other private collectors, provided their
+/// Destructors may collect additional instances and drop other private collectors, provided their
 /// synchronous destruction dependencies are acyclic. A destructor must not drop its own collecting
 /// private collector (including its last owning `Arc`), directly or through other destructors.
-/// For example, an X-collected object dropping Y, whose collected object drops X, deadlocks when
+/// For example, an X-collected instance dropping Y, whose collected instance drops X, deadlocks when
 /// X waits for the original destructor to finish. Waiting for a thread whose private-collector
 /// drop waits for the current destructor likewise deadlocks. These cycles are not detected.
 /// Ordering between destructors executing on different threads is unspecified.
@@ -38,9 +39,9 @@ use super::{Guard, Owned, Shared};
 /// [`collect_shared`](Self::collect_shared) for more safety notes.
 #[derive(Debug)]
 pub struct PrivateCollector {
-    /// Lazily acquired arena state. This collector owns it until close retires it.
+    /// Lazily acquired arena state, closed on drop and retired by a scanner.
     state: AtomicPtr<PrivateState>,
-    /// Backup garbage bag in case heap allocation fails.
+    /// Backup garbage bag used if retirement-state initialization unwinds.
     backup_garbage_bag: AtomicPtr<Link>,
 }
 
@@ -153,9 +154,9 @@ impl PrivateCollector {
                 {
                     Ok(_) => state = candidate,
                     Err(actual) => {
-                        // A concurrent first retirement won publication. The registry
-                        // may already have exposed our candidate to a scanner, so retire
-                        // it through close instead of returning its slot immediately.
+                        // A concurrent first retirement won publication. The private-state
+                        // chain may already expose our candidate, so close it and let a
+                        // scanner retire it instead of returning its slot immediately.
                         unsafe { (*candidate).close() };
                         state = actual;
                     }
@@ -187,9 +188,7 @@ impl PrivateCollector {
         debug_assert!(result);
     }
 
-    /// Exports memory chunks in the backup garbage bag and splices the supplied pointer.
-    ///
-    /// Returns the head and tail of the linked list.
+    /// Detaches backup garbage, appends the supplied link, and returns the chain's head and tail.
     #[cold]
     #[inline(never)]
     fn export_then_splice(&self, ptr: *mut Link) -> (*mut Link, *mut Link) {

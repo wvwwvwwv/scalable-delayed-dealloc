@@ -384,13 +384,14 @@ impl<T> LinkedEntry<T> {
     ///
     /// # Safety
     ///
-    /// This method has to be called at most once per [`LinkedEntry`], and the caller needs to make
-    /// sure that the [`LinkedEntry`] is not accessed via [`LinkedList`] methods.
+    /// Call at most once per entry, and never access the removed value through the entry afterward.
+    /// The entry must not be accessed through [`LinkedList`] methods after extraction.
     #[inline]
     pub(crate) unsafe fn take_inner(&mut self) -> T {
         unsafe { self.instance.take().unwrap_unchecked() }
     }
 
+    /// Creates an entry with no forward link.
     #[inline]
     pub(super) fn new(val: T) -> Self {
         Self {

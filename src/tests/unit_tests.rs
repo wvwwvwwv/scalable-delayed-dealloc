@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Barrier};
 use std::thread::{self, sleep};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::collector::Collector;
 use crate::link::Link;
@@ -785,12 +785,9 @@ fn nested_private_drop(
 }
 
 fn accelerate_until_private_drops(completed: &AtomicUsize, expected: usize) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while completed.load(Relaxed) != expected {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "private reclamation did not finish"
-        );
+        assert!(Instant::now() < deadline);
         Guard::new().accelerate();
         thread::yield_now();
     }
@@ -800,14 +797,9 @@ fn check_local_collector_cadence(accelerate: bool) {
     let dropped = Arc::new(AtomicUsize::new(0));
     drop(Owned::new(PrivateDropCount(dropped.clone())));
 
-    // No further retirements: the first successful scan must not mark a nonempty
-    // local bag idle or prevent it from rotating on the following guard.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while dropped.load(Relaxed) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "local reclamation lost its cadence"
-        );
+        assert!(Instant::now() < deadline);
         let guard = Guard::new();
         if accelerate {
             guard.accelerate();
@@ -845,14 +837,9 @@ fn local_collector_cadence_after_private_callback_retirement() {
             &Guard::new(),
         );
     }
-    // The local bag was empty when the successful scan started. Retirement by
-    // a private destructor must keep it scheduled after that scan finishes.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while dropped.load(Relaxed) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "callback retirement lost local cadence"
-        );
+        assert!(Instant::now() < deadline);
         drop(Guard::new());
         thread::yield_now();
     }
@@ -897,14 +884,9 @@ fn private_collector_periodic_cadence() {
     unsafe {
         collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &Guard::new());
     }
-    // No explicit acceleration and no further retirements: ordinary guard traffic
-    // must continue aging shared queues after the empty local bag resets its cadence.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while dropped.load(Relaxed) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "private cadence stopped"
-        );
+        assert!(Instant::now() < deadline);
         drop(Guard::new());
         thread::yield_now();
     }
@@ -942,14 +924,9 @@ fn private_collector_cadence_after_callback_retirement() {
             &Guard::new(),
         );
     }
-    // The new state is absent from the scan's original registry snapshot. Its push
-    // must preserve the local retry flag even if that scan reports no remaining work.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while dropped.load(Relaxed) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "callback retirement lost its cadence"
-        );
+        assert!(Instant::now() < deadline);
         drop(Guard::new());
         thread::yield_now();
     }
@@ -978,12 +955,9 @@ fn private_collector_cadence_after_blocked_scan() {
             }
             waiting_tx.send(()).unwrap();
             resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(10);
             while dropped.load(Relaxed) == 0 {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "blocked scan lost its retry cadence"
-                );
+                assert!(Instant::now() < deadline);
                 drop(Guard::new());
                 thread::yield_now();
             }
@@ -1013,14 +987,10 @@ fn private_collector_cadence_after_thread_exit() {
         .join()
         .unwrap()
     };
-    // In a standalone run the worker was the only registered thread collector.
     // Its complete cleanup must not leave shared private work permanently unscanned.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while dropped.load(Relaxed) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "thread exit lost private cadence"
-        );
+        assert!(Instant::now() < deadline);
         drop(Guard::new());
         thread::yield_now();
     }
@@ -1035,8 +1005,6 @@ fn private_collector_epoch_pin() {
     unsafe {
         collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &guard);
     }
-    // A reader pinned before retirement must prevent periodic reclamation, even if
-    // another thread repeatedly attempts to advance the global epoch.
     thread::spawn(|| {
         for _ in 0..512 {
             Guard::new().accelerate();
@@ -1045,8 +1013,6 @@ fn private_collector_epoch_pin() {
     .join()
     .unwrap();
     assert_eq!(dropped.load(Relaxed), 0);
-    // Publish again through the same old guard after another thread has attempted
-    // epoch advancement. Selection must use the guard's current witnessed epoch.
     unsafe {
         collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &guard);
     }
@@ -1074,9 +1040,7 @@ fn private_collector_nested_rotation() {
     }
     drop(guard);
 
-    // Do not explicitly purge outer: its nested destructors must run from normal bag rotation.
     accelerate_until_private_drops(&completed, num_entries);
-    // Any successful scanner may reclaim shared private state, even while its owner lives.
     assert_ne!(executed_on.load(Relaxed), 0);
     assert!(!failed.load(Relaxed));
     drop(outer);
@@ -1097,8 +1061,6 @@ fn private_collector_push_in_drop() {
             unsafe {
                 self.collector
                     .collect_owned(Owned::new(PrivateDropCount(self.dropped.clone())), &guard);
-                // Both public collection methods reach PrivateCollector::push. Report failure
-                // outside the destructor because Collector catches destructor panics.
                 if !self
                     .collector
                     .collect_shared(Shared::new(PrivateDropCount(self.dropped.clone())), &guard)
@@ -1128,8 +1090,6 @@ fn private_collector_push_in_drop() {
     }
     drop(guard);
 
-    // Keep the collector alive: rotation must invoke the destructor, which pushes into the
-    // same collector's private bag while reclamation is in progress, without a nested purge.
     accelerate_until_private_drops(&completed, 1);
     assert!(!failed.load(Relaxed));
     drop(collector);
@@ -1138,7 +1098,7 @@ fn private_collector_push_in_drop() {
 }
 
 #[test]
-#[ignore = "unsupported cyclic reclamation: the retired object drops its own collecting PrivateCollector"]
+#[ignore = "unsupported cyclic reclamation: the retired instance drops its own collecting PrivateCollector"]
 fn private_collector_nested_pending() {
     struct DropOwnCollector {
         collector: Option<Arc<PrivateCollector>>,
@@ -1162,8 +1122,8 @@ fn private_collector_nested_pending() {
     unsafe {
         collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &guard);
         // The retired holder owns the last Arc to its own collecting PrivateCollector.
-        // Dropping it waits for its own in-flight destruction: explicitly unsupported,
-        // regardless of whether the earlier payload has already been destroyed.
+        // Dropping it tries to lock the queue mutex already held by its destructor:
+        // an unsupported cycle, even if the earlier payload has already been destroyed.
         collector.collect_owned(
             Owned::new(DropOwnCollector {
                 collector: Some(collector.clone()),
@@ -1176,12 +1136,9 @@ fn private_collector_nested_pending() {
     }
     drop(collector);
     drop(guard);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !completed.load(Relaxed) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "nested purge did not finish"
-        );
+        assert!(Instant::now() < deadline);
         Guard::new().accelerate();
         thread::yield_now();
     }

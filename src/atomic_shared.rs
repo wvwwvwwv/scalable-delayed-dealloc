@@ -24,10 +24,7 @@ pub type SharedPtrPair<'g, T> = (Option<Shared<T>>, Ptr<'g, T>);
 impl<T: Send + 'static> AtomicShared<T> {
     /// Creates a new [`AtomicShared`] from an instance of `T`.
     ///
-    /// The type of the instance must be determined at compile time and must not contain non-static
-    /// references, as the instance can theoretically live as long as the process. For instance,
-    /// `struct Disallowed<'l, T>(&'l T)` is not safe if it implements [`Drop`] because [`drop`] can
-    /// be run after `'l`.
+    /// `T` must be `'static` because reclamation may be delayed until process shutdown.
     ///
     /// `T` needs to be [`Send`] because the instance may be reclaimed, and therefore dropped, by a
     /// different thread than the one that released the last strong reference.
@@ -49,10 +46,6 @@ impl<T: Send + 'static> AtomicShared<T> {
 
 impl<T> AtomicShared<T> {
     /// Converts a [`Shared`] instance into an [`AtomicShared`].
-    ///
-    /// # Panics
-    ///
-    /// Panics if the instance is being dropped.
     ///
     /// # Examples
     ///
@@ -410,9 +403,9 @@ impl<T> AtomicShared<T> {
         }
     }
 
-    /// Clones `self` including tags using the specified memory ordering.
+    /// Clones an observed strong reference into an untagged [`AtomicShared`].
     ///
-    /// If `self` is not null, this will always return a non-null [`AtomicShared`].
+    /// Returns a null handle if the source is observed to be null during acquisition.
     ///
     /// # Examples
     ///
@@ -436,7 +429,7 @@ impl<T> AtomicShared<T> {
 
     /// Attempts to create a [`Shared`] from `self` by acquiring a strong reference.
     ///
-    /// If `self` is not null, this will always succeed.
+    /// Returns `None` if the source is observed to be null during acquisition.
     ///
     /// # Examples
     ///
@@ -464,7 +457,7 @@ impl<T> AtomicShared<T> {
         None
     }
 
-    /// Consumes `self` and converts it into a [`Shared`] by releasing any remaining references.
+    /// Consumes `self`, transferring its strong reference into a [`Shared`].
     ///
     /// Returns `None` if `self` was null and did not hold a strong reference.
     ///
