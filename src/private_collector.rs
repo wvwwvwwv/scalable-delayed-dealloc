@@ -156,7 +156,7 @@ impl PrivateCollector {
                         // A concurrent first retirement won publication. The registry
                         // may already have exposed our candidate to a scanner, so retire
                         // it through close instead of returning its slot immediately.
-                        unsafe { (*candidate).close(guard.collector_ptr()) };
+                        unsafe { (*candidate).close() };
                         state = actual;
                     }
                 }
@@ -234,10 +234,10 @@ impl Drop for PrivateCollector {
     fn drop(&mut self) {
         let state = self.state.swap(null_mut(), Acquire);
         if !state.is_null() {
-            let guard = Guard::new();
+            let _guard = Guard::new();
             // This collector exclusively owns close. Existing scanners are protected
             // until epoch reclamation invokes the arena-release callback.
-            unsafe { (*state).close(guard.collector_ptr()) };
+            unsafe { (*state).close() };
         }
         let link = self.backup_garbage_bag.swap(null_mut(), Acquire);
         Collector::dealloc(link);

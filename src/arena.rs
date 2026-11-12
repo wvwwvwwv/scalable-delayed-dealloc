@@ -1,7 +1,7 @@
 //! Arena allocators for [`Collector`] and [`PrivateState`].
 
-use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
-use std::ptr::null_mut;
+use std::alloc::{Layout, alloc, dealloc};
+use std::ptr::{addr_of_mut, null_mut};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicPtr, AtomicUsize};
 
@@ -20,11 +20,16 @@ pub(super) fn acquire() -> *mut Collector {
             unsafe {
                 if ptr.is_null() {
                     // Try to allocate a new `CollectorArena`.
+                    let layout = Layout::new::<CollectorArena>();
                     #[allow(clippy::cast_ptr_alignment)]
-                    let new_ptr = alloc(Layout::new::<CollectorArena>()).cast::<CollectorArena>();
-                    new_ptr.write(CollectorArena(
-                        [const { Collector::new() }; usize::BITS as usize],
-                    ));
+                    let new_ptr = alloc(layout).cast::<CollectorArena>();
+                    assert!(!new_ptr.is_null(), "memory allocation failed");
+                    // Initialize in place: a page-aligned array temporary can overflow
+                    // Loom's small coroutine stack in debug builds.
+                    let slots = addr_of_mut!((*new_ptr).0).cast::<Collector>();
+                    for index in 0..usize::BITS as usize {
+                        slots.add(index).write(Collector::new());
+                    }
                     match collector_arena.compare_exchange(null_mut(), new_ptr, AcqRel, Acquire) {
                         Ok(_) => ptr = new_ptr,
                         Err(actual_ptr) => {
@@ -43,8 +48,10 @@ pub(super) fn acquire() -> *mut Collector {
 
     // Fallback to the heap.
     unsafe {
+        let layout = Layout::new::<Collector>();
         #[allow(clippy::cast_ptr_alignment)]
-        let ptr = alloc(Layout::new::<Collector>()).cast::<Collector>();
+        let ptr = alloc(layout).cast::<Collector>();
+        assert!(!ptr.is_null(), "memory allocation failed");
         ptr.write(Collector::new());
         ptr
     }
@@ -94,12 +101,12 @@ pub(super) fn acquire_private() -> *mut PrivateState {
                 let layout = Layout::new::<PrivateArena>();
                 #[allow(clippy::cast_ptr_alignment)]
                 let new_ptr = alloc(layout).cast::<PrivateArena>();
-                if new_ptr.is_null() {
-                    handle_alloc_error(layout);
+                assert!(!new_ptr.is_null(), "memory allocation failed");
+                // Avoid materializing the entire arena on a Loom coroutine's stack.
+                let slots = addr_of_mut!((*new_ptr).0).cast::<PrivateState>();
+                for index in 0..usize::BITS as usize {
+                    slots.add(index).write(PrivateState::new());
                 }
-                new_ptr.write(PrivateArena(
-                    [const { PrivateState::new() }; usize::BITS as usize],
-                ));
                 match block.compare_exchange(null_mut(), new_ptr, AcqRel, Acquire) {
                     Ok(_) => ptr = new_ptr,
                     Err(actual) => {
@@ -120,9 +127,7 @@ pub(super) fn acquire_private() -> *mut PrivateState {
         let layout = Layout::new::<PrivateState>();
         #[allow(clippy::cast_ptr_alignment)]
         let ptr = alloc(layout).cast::<PrivateState>();
-        if ptr.is_null() {
-            handle_alloc_error(layout);
-        }
+        assert!(!ptr.is_null(), "memory allocation failed");
         ptr.write(PrivateState::new());
         ptr
     }
