@@ -3,9 +3,10 @@
 ## 4.9.0
 
 * API update: `{AtomicOwned, AtomicShared, Owned, Shared}::{new, new_with}` and `{Queue, Stack}::{push, push_if}` now require `T: Send`, since the contained instance may be dropped on an arbitrary thread: [`#16`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/16).
-* API update: `{AtomicOwned, AtomicShared}::update_tag_if` require a reference to `Guard`.
+* API update: the `{AtomicOwned, AtomicShared}::update_tag_if` methods now require a reference to a `Guard`.
+* API update: collecting into `Queue` or `Stack` through `FromIterator` now requires `T: Send`.
 * API update: `Guard::defer_execute` now requires `Send` closures, since deferred closures may execute on another thread.
-* Proper user code panic handling in `Bag`.
+* Handle panics from user code in `Bag`.
 * Fix deadlock issues in `PrivateCollector`.
 * Minor doc updates.
 
@@ -24,7 +25,7 @@
 ## 4.8.8
 
 * Fix [`#14`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/14): unsound `Send` implementation of `AtomicOwned` and `Owned`.
- 
+
 ## 4.8.7
 
 * Fix [`#14`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/issues/14): unsound `Send` implementation of `AtomicShared` and `Shared`.
@@ -106,7 +107,7 @@
 ## 4.6.1 - 4.6.2
 
 * Add support for `MIRIFLAGS="-Zmiri-strict-provenance"`.
- 
+
 ## 4.6.0
 
 * Add `{Shared, Unique}::{new_with, new_with_unchecked}`.

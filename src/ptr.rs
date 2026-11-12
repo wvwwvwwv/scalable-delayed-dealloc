@@ -169,7 +169,7 @@ impl<'g, T> Ptr<'g, T> {
     ///
     /// # Safety
     ///
-    /// This [`Ptr`] must not have any tag bits set, otherwise dereferencing the pointer may lead to
+    /// This [`Ptr`] must not have any tag bits set; otherwise, dereferencing the pointer may lead to
     /// undefined behavior.
     ///
     /// # Examples
@@ -214,7 +214,7 @@ impl<'g, T> Ptr<'g, T> {
     ///
     /// # Safety
     ///
-    /// This [`Ptr`] must not have any tag bits set, otherwise dereferencing the pointer may lead to
+    /// This [`Ptr`] must not have any tag bits set; otherwise, dereferencing the pointer may lead to
     /// undefined behavior.
     ///
     /// # Examples

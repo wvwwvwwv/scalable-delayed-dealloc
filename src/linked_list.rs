@@ -16,7 +16,7 @@ pub trait LinkedList: Sized {
     /// consistent.
     fn link_ref(&self) -> &AtomicShared<Self>;
 
-    /// Returns `true` if `self` is reachable and not marked.
+    /// Returns `true` if `self` is neither marked nor deleted.
     ///
     /// # Examples
     ///
@@ -214,10 +214,10 @@ pub trait LinkedList: Sized {
         tag == Tag::Second || tag == Tag::Both
     }
 
-    /// Appends the given entry to `self` and returns a pointer to the entry.
+    /// Inserts the given entry immediately after `self` and returns a pointer to the entry.
     ///
-    /// If `mark` is `true`, it atomically sets an internal flag on `self` when updating
-    /// the linked list, otherwise it removes the mark.
+    /// If `mark` is `true`, this method atomically sets an internal flag on `self` when updating
+    /// the linked list; otherwise, it removes the mark.
     ///
     /// # Errors
     ///
@@ -291,7 +291,7 @@ pub trait LinkedList: Sized {
         Err(entry)
     }
 
-    /// Returns the closest next valid entry.
+    /// Returns a pointer to the next valid entry, skipping deleted entries.
     ///
     /// It unlinks deleted entries until it reaches a valid one.
     ///
@@ -326,7 +326,7 @@ pub trait LinkedList: Sized {
         next_ptr_recursive(self, order, 64, guard)
     }
 
-    /// Returns a [`Shared`] handle to the closest next valid entry.
+    /// Returns a [`Shared`] handle to the next valid entry, skipping deleted entries.
     ///
     /// It unlinks deleted entries until it reaches a valid one.
     ///

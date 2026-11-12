@@ -11,14 +11,15 @@ use super::{Guard, Owned, Shared};
 
 /// Private garbage collector to limit the lifetime of allocated memory chunks.
 ///
-/// When the [`PrivateCollector`] is dropped, it performs an aggressive reclamation; it deallocates
-/// all remaining memory chunks that it has collected in its lifetime without ensuring that there
-/// are no active [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointing to any of the memory
-/// chunks. Queued instances become eligible for periodic reclamation after three global epoch
+/// When the [`PrivateCollector`] is dropped, it performs aggressive reclamation: it deallocates
+/// all remaining memory chunks that it has collected without checking for active
+/// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointers to those chunks.
+/// Queued instances become eligible for periodic reclamation after three global epoch
 /// advances from their retirement epoch; contention may delay reclamation further. Retirement state
 /// is shared across threads and allocated lazily; subsequent publication uses lock-free insertion.
 ///
-/// Drop acquires the queue mutex, waits for ongoing destruction, and drains remaining instances.
+/// Dropping the collector acquires the queue mutex, waits for ongoing destruction, and drains
+/// remaining instances.
 /// Destructors run under that mutex, but never under the collector-chain lock; scanners use `try_lock`.
 /// Unwinding destructor panics are caught, but may leave the affected allocation unreclaimed.
 ///

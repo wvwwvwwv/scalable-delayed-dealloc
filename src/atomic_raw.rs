@@ -18,9 +18,10 @@ use super::{Guard, RawPtr, Tag};
 /// reclaim the memory.
 ///
 /// Additionally, memory ordering is not automatically enforced: for example,
-/// [`swap`](AtomicRaw::swap) allows relaxed operations, while [`AtomicOwned`](super::AtomicOwned)
-/// and [`AtomicShared`](super::AtomicShared) implicitly upgrade [`Relaxed`](Ordering::Relaxed) to
-/// [`Release`](Ordering::Release).
+/// [`swap`](AtomicRaw::swap) allows relaxed operations, while
+/// [`AtomicOwned::swap`](super::AtomicOwned::swap) and
+/// [`AtomicShared::swap`](super::AtomicShared::swap) enforce at least
+/// [`Release`](Ordering::Release) ordering for publication.
 #[derive(Debug)]
 pub struct AtomicRaw<T> {
     ptr: AtomicPtr<RefCounted<T>>,
@@ -237,8 +238,7 @@ impl<T> AtomicRaw<T> {
             .is_ok()
     }
 
-    /// Fetches the [`RawPtr`], and applies a closure to it that returns an optional
-    /// new [`RawPtr`].
+    /// Fetches the [`RawPtr`] and applies a closure that returns an optional new [`RawPtr`].
     ///
     /// The closure is applied to the current value. If it returns `Some(new_ptr)`, the atomic
     /// pointer is updated to `new_ptr`, and it returns `Ok(prev_ptr)` containing the previous

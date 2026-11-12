@@ -187,7 +187,7 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
         self.primary_storage.pop().0
     }
 
-    /// Pops all the entries at once and folds them into an accumulator.
+    /// Pops all entries and folds them into an accumulator.
     ///
     /// # Panics
     ///

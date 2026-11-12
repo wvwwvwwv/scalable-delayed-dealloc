@@ -5,7 +5,7 @@
 
 A scalable lock-free delayed memory reclaimer that emulates garbage collection by tracking memory reachability.
 
-The delayed deallocation algorithm is based on a variant of epoch-based reclamation. Ordinary retirement uses thread-local queues; `PrivateCollector` uses shared retirement states and supports synchronous reclamation on drop. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users will find `sdd` more straightforward to use as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire the contained value when the last reference is dropped.
+The delayed deallocation algorithm is based on a variant of epoch-based reclamation. Ordinary retirement uses thread-local queues; `PrivateCollector` uses shared retirement states and supports synchronous reclamation on drop. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users may find `sdd` more straightforward to use, as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire their contained values when the owning handle or last strong reference is dropped.
 
 ## Features
 
@@ -86,7 +86,7 @@ let owned = Owned::new(7);
 let raw_ptr = owned.into_raw();
 atomic_raw.store(raw_ptr, Relaxed);
 
-// `18` and `19` will be garbage-collected later.
+// Both remaining allocations will be garbage-collected later.
 drop(shared);
 drop(atomic_owned);
 
@@ -111,7 +111,7 @@ drop(guard);
 let shared_nested: Shared<Owned<Shared<usize>>> = Shared::new(Owned::new(Shared::new(20)));
 assert_eq!(***shared_nested, 20);
 
-// `PrivateCollector` is useful when memory must be reclaimed by a strict deadline.
+// `PrivateCollector` is useful for synchronous reclamation when it is dropped.
 let private_collector = PrivateCollector::new();
 let owned = Owned::new(37);
 let shared = Shared::new(43);
@@ -122,7 +122,7 @@ unsafe {
     assert!(private_collector.collect_shared(shared, &Guard::new()));
 }
 
-// Dropping `private_collector` immediately deallocates both `37` and `43`.
+// Dropping `private_collector` synchronously reclaims any remaining collected instances.
 drop(private_collector);
 ```
 
@@ -132,7 +132,7 @@ Managed allocations store an intrusive link alongside the value: an `AtomicPtr<(
 
 ## Performance
 
-The average time taken to enter and exit a protected region: less than a nanosecond on Apple M4 Pro.
+Entering and exiting a protected region takes less than a nanosecond on average in the guard benchmark on an Apple M4 Pro.
 
 ## Applications
 
@@ -179,7 +179,7 @@ assert!(head.next_ptr(Relaxed, &guard).is_null());
 
 ### `Bag`
 
-[`Bag`](#bag) is a concurrent lock-free unordered container that is completely opaque, disallowing access to contained instances until they are popped. It is especially efficient when the number of contained instances does not exceed `ARRAY_LEN` (default: `usize::BITS / 2`).
+[`Bag`](#bag) is a concurrent lock-free unordered container. It is especially efficient when the number of contained instances does not exceed `ARRAY_LEN` (default: `usize::BITS / 2`).
 
 ```rust
 use sdd::Bag;

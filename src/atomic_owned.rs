@@ -17,7 +17,7 @@ pub struct AtomicOwned<T> {
     ptr: AtomicPtr<RefCounted<T>>,
 }
 
-/// A pair of [`Owned`] and [`Ptr`] of the same type.
+/// An optional [`Owned`] paired with a [`Ptr`] of the same value type.
 pub type OwnedPtrPair<'g, T> = (Option<Owned<T>>, Ptr<'g, T>);
 
 impl<T: Send + 'static> AtomicOwned<T> {
@@ -64,7 +64,7 @@ impl<T> AtomicOwned<T> {
         Self { ptr }
     }
 
-    /// Converts an [`Owned`] instance into an [`AtomicOwned`] for loom testing.
+    /// Converts an [`Owned`] instance into an [`AtomicOwned`] for Loom testing.
     #[cfg(feature = "loom")]
     #[inline]
     #[must_use]

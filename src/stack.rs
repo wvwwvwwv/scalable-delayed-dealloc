@@ -264,7 +264,7 @@ impl<T> Stack<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error along with the newest entry if the given condition is not met.
+    /// Returns an error containing the newest entry if the given condition is not met.
     ///
     /// # Examples
     ///
@@ -322,6 +322,9 @@ impl<T> Stack<T> {
     /// ```
     #[inline]
     pub fn peek_with<R, F: FnOnce(Option<&LinkedEntry<T>>) -> R>(&self, reader: F) -> R {
+        if self.newest.is_null(Acquire) {
+            return reader(None);
+        }
         let guard = Guard::new();
         reader(
             self.cleanup_newest(self.newest.load(Acquire, &guard), &guard)

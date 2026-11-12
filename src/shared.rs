@@ -293,7 +293,7 @@ impl<T> Shared<T> {
         released
     }
 
-    /// Drops the instance immediately if it has held the last reference to the instance.
+    /// Drops the instance immediately if this [`Shared`] holds the last strong reference.
     ///
     /// Returns `true` if the instance was dropped.
     ///

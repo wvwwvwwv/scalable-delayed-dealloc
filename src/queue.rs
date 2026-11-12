@@ -57,7 +57,7 @@ impl<T: Send + 'static> Queue<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error along with the supplied instance if the condition is not met.
+    /// Returns an error containing the supplied instance if the condition is not met.
     ///
     /// # Examples
     ///
@@ -79,7 +79,6 @@ impl<T: Send + 'static> Queue<T> {
     ) -> Result<Shared<LinkedEntry<T>>, T> {
         self.push_if_internal(val, cond, &Guard::new())
     }
-
 }
 
 impl<T: 'static> Queue<T> {
@@ -182,7 +181,7 @@ impl<T> Queue<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error along with the supplied instance if the condition is not met.
+    /// Returns an error containing the supplied instance if the condition is not met.
     ///
     /// # Safety
     ///
@@ -299,6 +298,9 @@ impl<T> Queue<T> {
     /// ```
     #[inline]
     pub fn peek_with<R, F: FnOnce(Option<&LinkedEntry<T>>) -> R>(&self, reader: F) -> R {
+        if self.oldest.is_null(Acquire) {
+            return reader(None);
+        }
         let guard = Guard::new();
         let mut current = self.oldest.load(Acquire, &guard);
         while let Some(oldest_entry) = current.as_ref() {

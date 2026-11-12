@@ -18,7 +18,7 @@ pub struct AtomicShared<T> {
     ptr: AtomicPtr<RefCounted<T>>,
 }
 
-/// A pair of [`Shared`] and [`Ptr`] of the same type.
+/// An optional [`Shared`] paired with a [`Ptr`] of the same value type.
 pub type SharedPtrPair<'g, T> = (Option<Shared<T>>, Ptr<'g, T>);
 
 impl<T: Send + 'static> AtomicShared<T> {
@@ -65,7 +65,7 @@ impl<T> AtomicShared<T> {
         Self { ptr }
     }
 
-    /// Converts a [`Shared`] instance into an [`AtomicShared`] for loom testing.
+    /// Converts a [`Shared`] instance into an [`AtomicShared`] for Loom testing.
     #[cfg(feature = "loom")]
     #[inline]
     #[must_use]
