@@ -55,6 +55,8 @@ pub(super) struct PrivateState {
     garbage_bags: [AtomicPtr<Link>; 4],
     /// Ready links protected during reclamation callbacks.
     queues: Mutex<*mut Link>,
+    /// Whether ready links or their reclamation callbacks remain; updated under the queue mutex.
+    has_queued: AtomicBool,
     /// Slot in the private-state arena, or `u8::MAX` for a heap allocation.
     arena_slot: u8,
     /// Published after synchronous close completes; a scanner then retires this state.
@@ -616,7 +618,18 @@ impl CollectorRoot {
             // SAFETY: scan keeps its collector active throughout traversal, callbacks,
             // and metadata inspection, including when another scan unlinks this node.
             let state = unsafe { &*current };
-            pending |= state.drain();
+            if state.has_queued.load(Relaxed) {
+                if let Ok(mut queues) = state.queues.try_lock() {
+                    Collector::dealloc(std::mem::replace(&mut *queues, null_mut()));
+                    state.has_queued.store(false, Relaxed);
+                } else {
+                    pending = true;
+                }
+            }
+            pending |= state
+                .garbage_bags
+                .iter()
+                .any(|bucket| !bucket.load(Relaxed).is_null());
             current = state.next.load(Acquire);
         }
         pending
@@ -636,6 +649,7 @@ impl PrivateState {
         Self {
             garbage_bags: [const { AtomicPtr::new(null_mut()) }; 4],
             queues: Mutex::new(null_mut()),
+            has_queued: AtomicBool::new(false),
             arena_slot: u8::MAX,
             closed: AtomicBool::new(false),
             next: AtomicPtr::new(null_mut()),
@@ -655,6 +669,7 @@ impl PrivateState {
         );
         debug_assert!(!self.queues.is_poisoned());
         debug_assert!(self.queues.get_mut().unwrap().is_null());
+        debug_assert!(!self.has_queued.load(Relaxed));
 
         self.closed.store(false, Relaxed);
         self.next.store(null_mut(), Relaxed);
@@ -705,6 +720,7 @@ impl PrivateState {
             Self::prepend(&mut queues, bucket.swap(null_mut(), Acquire));
         }
         Collector::dealloc(std::mem::replace(&mut *queues, null_mut()));
+        self.has_queued.store(false, Release);
         self.closed.store(true, Release);
     }
 
@@ -729,28 +745,20 @@ impl PrivateState {
     /// Moves an eligible epoch bucket into the ready queue without waiting for its mutex.
     #[inline]
     fn advance(&self, epoch: Epoch) {
+        let bucket = (usize::from(u8::from(epoch)) + 1) % 4;
+        if self.garbage_bags[bucket].load(Relaxed).is_null() {
+            return;
+        }
+
         // A callback may wait for a scanner; never block on its queue mutex.
         let Ok(mut queues) = self.queues.try_lock() else {
             return;
         };
-        let bucket = (usize::from(u8::from(epoch)) + 1) % 4;
         Self::prepend(
             &mut queues,
             self.garbage_bags[bucket].swap(null_mut(), Acquire),
         );
-    }
-
-    /// Drains ready links without waiting; returns whether work may remain.
-    #[inline]
-    fn drain(&self) -> bool {
-        let Ok(mut queues) = self.queues.try_lock() else {
-            // Contention is pending work, even if the ready head looks empty.
-            return true;
-        };
-        Collector::dealloc(std::mem::replace(&mut *queues, null_mut()));
-        self.garbage_bags
-            .iter()
-            .any(|bucket| !bucket.load(Relaxed).is_null())
+        self.has_queued.store(!queues.is_null(), Relaxed);
     }
 }
 
