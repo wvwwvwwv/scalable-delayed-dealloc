@@ -15,11 +15,10 @@ keywords = ["concurrent", "epoch", "garbage", "lock-free", "memory"]
 members = [".", "examples", "extended_tests"]
 
 [dependencies]
-saa = "5.6"
 loom = { version = "0.7", optional = true }
 
 [features]
-loom = ["dep:loom", "saa/loom"]
+loom = ["dep:loom"]
 
 [dev-dependencies]
 criterion = "0.8"

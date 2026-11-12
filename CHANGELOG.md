@@ -6,6 +6,7 @@
 * API update: `{AtomicOwned, AtomicShared}::update_tag_if` require a reference to `Guard`.
 * API update: `Guard::defer_execute` now requires `Send` closures, since deferred closures may execute on another thread.
 * Proper user code panic handling in `Bag`.
+* Fix deadlock issues in `PrivateCollector`.
 * Minor doc updates.
 
 ## 4.8.11

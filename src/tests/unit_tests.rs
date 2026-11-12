@@ -1280,6 +1280,63 @@ fn private_collector_epoch_wraparound() {
 }
 
 #[test]
+fn private_collector_construct_and_drop_in_callback() {
+    struct ConstructAndDrop {
+        dropped: Arc<AtomicUsize>,
+        completed: Arc<AtomicUsize>,
+        failed: Arc<AtomicBool>,
+    }
+    impl Drop for ConstructAndDrop {
+        fn drop(&mut self) {
+            let collector = PrivateCollector::new();
+            let guard = Guard::new();
+            unsafe {
+                collector.collect_owned(Owned::new(PrivateDropCount(self.dropped.clone())), &guard);
+                assert!(
+                    collector.collect_shared(
+                        Shared::new(PrivateDropCount(self.dropped.clone())),
+                        &guard
+                    )
+                );
+            }
+            drop(collector);
+            // A callback holding the outer queue mutex must be able to join a scanner.
+            thread::spawn(|| Guard::new().accelerate()).join().unwrap();
+            self.failed.store(self.dropped.load(Relaxed) != 2, Relaxed);
+            self.completed.fetch_add(1, Relaxed);
+        }
+    }
+
+    // Exercise ordinary bag cleanup, synchronous private close, and private scanning.
+    for mode in 0..3 {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
+        let guard = Guard::new();
+        let owned = Owned::new(ConstructAndDrop {
+            dropped: dropped.clone(),
+            completed: completed.clone(),
+            failed: failed.clone(),
+        });
+        if mode == 0 {
+            drop(owned);
+            assert!(Collector::clear::<false>(Collector::current().as_ptr()));
+        } else {
+            let outer = PrivateCollector::new();
+            unsafe { outer.collect_owned(owned, &guard) };
+            if mode == 2 {
+                drop(guard);
+                accelerate_until_private_drops(&completed, 1);
+            }
+            drop(outer);
+        }
+        assert_eq!(completed.load(Relaxed), 1);
+        assert_eq!(dropped.load(Relaxed), 2);
+        assert!(!failed.load(Relaxed));
+    }
+}
+
+#[test]
 fn private_collector_nested_clear() {
     let completed = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(AtomicBool::new(false));
