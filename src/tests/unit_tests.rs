@@ -43,10 +43,10 @@ static_assertions::assert_impl_all!(Bag<String>: Send, Sync, UnwindSafe);
 static_assertions::assert_impl_all!(bag::IterMut<'static, String>: Send, Sync, UnwindSafe);
 static_assertions::assert_not_impl_any!(Bag<*const String>: Send, Sync);
 static_assertions::assert_not_impl_any!(bag::IterMut<'static, *const String>: Send, Sync);
-static_assertions::assert_not_impl_any!(Queue<Rc<String>>: Send, Sync);
+static_assertions::assert_not_impl_any!(Queue<Rc<String>>: Send, Sync, FromIterator<Rc<String>>);
 static_assertions::assert_impl_all!(Queue<String>: Send, Sync, UnwindSafe);
 static_assertions::assert_not_impl_any!(Queue<*const String>: Send, Sync);
-static_assertions::assert_not_impl_any!(Stack<Rc<String>>: Send, Sync);
+static_assertions::assert_not_impl_any!(Stack<Rc<String>>: Send, Sync, FromIterator<Rc<String>>);
 static_assertions::assert_impl_all!(Stack<String>: Send, Sync, UnwindSafe);
 static_assertions::assert_not_impl_any!(Stack<*const String>: Send, Sync);
 

@@ -21,8 +21,13 @@ pub struct Iter<'g, T> {
     guard: &'g Guard,
 }
 
-impl<T: 'static> Queue<T> {
+impl<T: Send + 'static> Queue<T> {
     /// Pushes an instance of `T`.
+    ///
+    /// `T` must be `'static` because reclamation may be delayed until process shutdown.
+    ///
+    /// `T` needs to be [`Send`] because the instance may be reclaimed, and therefore dropped, by a
+    /// different thread than the one that released the last strong reference.
     ///
     /// Returns a [`Shared`] holding a strong reference to the newly pushed entry.
     ///
@@ -46,6 +51,9 @@ impl<T: 'static> Queue<T> {
     }
 
     /// Pushes an instance of `T` if the newest entry satisfies the given condition.
+    ///
+    /// As with [`Self::push`], `T` must be [`Send`] and `'static` because destruction may be
+    /// deferred and run on another thread.
     ///
     /// # Errors
     ///
@@ -72,6 +80,9 @@ impl<T: 'static> Queue<T> {
         self.push_if_internal(val, cond, &Guard::new())
     }
 
+}
+
+impl<T: 'static> Queue<T> {
     /// Returns a guarded reference to the oldest entry.
     ///
     /// Returns `None` if the [`Queue`] is empty. The returned reference can survive as long as the
@@ -540,7 +551,7 @@ impl<T> Drop for Queue<T> {
     }
 }
 
-impl<T: 'static> FromIterator<T> for Queue<T> {
+impl<T: Send + 'static> FromIterator<T> for Queue<T> {
     #[inline]
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         let into_iter = iter.into_iter();
