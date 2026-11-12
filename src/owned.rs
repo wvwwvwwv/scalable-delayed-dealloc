@@ -1,4 +1,4 @@
-use std::mem::{forget, needs_drop};
+use std::mem::{ManuallyDrop, forget, needs_drop};
 use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
@@ -346,8 +346,8 @@ impl<T> Owned<T> {
     /// ```
     #[inline]
     pub unsafe fn drop_in_place(self) {
-        RefCounted::<T>::dealloc(self.ptr.as_ptr());
-        forget(self);
+        let this = ManuallyDrop::new(self);
+        RefCounted::<T>::dealloc(this.ptr.as_ptr());
     }
 
     /// Creates a new [`Owned`] from the given pointer.

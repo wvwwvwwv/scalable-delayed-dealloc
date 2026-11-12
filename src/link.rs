@@ -1,4 +1,3 @@
-use std::alloc::{Layout, dealloc};
 use std::mem::{ManuallyDrop, offset_of};
 use std::ptr;
 use std::sync::atomic::AtomicPtr;
@@ -75,21 +74,16 @@ impl<F: Send + 'static + FnOnce()> DeferredClosure<F> {
     /// Allocates a new [`DeferredClosure`].
     #[inline]
     pub fn alloc(f: F) -> *mut Link {
-        unsafe {
-            let ptr = std::alloc::alloc(Layout::new::<Self>()).cast::<Self>();
-            ptr.write(DeferredClosure {
-                f: ManuallyDrop::new(f),
-                link: Link::new_unique(|ptr: *mut Link| {
-                    let this_ptr = ptr
-                        .map_addr(|addr| addr - offset_of!(Self, link))
-                        .cast::<Self>();
-                    this_ptr.drop_in_place();
-                    dealloc(this_ptr.cast::<u8>(), Layout::new::<Self>());
-                }),
-            });
-            ptr.map_addr(|addr| addr + offset_of!(Self, link))
-                .cast::<Link>()
-        }
+        let ptr = Box::into_raw(Box::new(DeferredClosure {
+            f: ManuallyDrop::new(f),
+            link: Link::new_unique(|ptr: *mut Link| {
+                let this_ptr = Link::cast::<Self>(ptr, offset_of!(Self, link));
+                // Free the allocation even if invoking the deferred closure panics.
+                unsafe { drop(Box::from_raw(this_ptr)) };
+            }),
+        }));
+        ptr.map_addr(|addr| addr + offset_of!(Self, link))
+            .cast::<Link>()
     }
 }
 

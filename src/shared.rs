@@ -1,4 +1,4 @@
-use std::mem::{forget, needs_drop};
+use std::mem::{ManuallyDrop, forget, needs_drop};
 use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::ptr::NonNull;
@@ -329,15 +329,14 @@ impl<T> Shared<T> {
     #[inline]
     #[must_use]
     pub unsafe fn drop_in_place(self) -> bool {
+        let this = ManuallyDrop::new(self);
         unsafe {
-            let dropped = if (*self.ptr.as_ptr()).drop_ref() {
-                RefCounted::<T>::dealloc(self.ptr.as_ptr());
+            if (*this.ptr.as_ptr()).drop_ref() {
+                RefCounted::<T>::dealloc(this.ptr.as_ptr());
                 true
             } else {
                 false
-            };
-            forget(self);
-            dropped
+            }
         }
     }
 
