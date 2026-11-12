@@ -134,11 +134,7 @@ impl<T> RefCounted<T> {
             match self.link.ref_cnt().compare_exchange_weak(
                 current,
                 current.map_addr(|addr| addr.saturating_sub(2)),
-                if current.addr() == 1 {
-                    AcqRel
-                } else {
-                    Release
-                },
+                if current.addr() == 1 { AcqRel } else { Release },
                 Relaxed,
             ) {
                 Ok(_) => break,
