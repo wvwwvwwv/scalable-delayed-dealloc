@@ -562,13 +562,11 @@ impl CollectorRoot {
 
     /// Processes private states under the chain lock; returns whether scanned states remain.
     fn scan_private(&self, this_ptr: NonNull<Collector>, epoch: Option<Epoch>) -> bool {
-        debug_assert!(
-            matches!(
-                Tag::into_tag(self.collectors.load(Relaxed)),
-                Tag::First | Tag::Both
-            ),
-            "private chain scan requires the collector-chain lock"
-        );
+        debug_assert!(matches!(
+            Tag::into_tag(self.collectors.load(Relaxed)),
+            Tag::First | Tag::Both
+        ));
+
         let mut current = self.private_states.load(Acquire);
         let mut prev: *mut PrivateState = null_mut();
         while !current.is_null() {
