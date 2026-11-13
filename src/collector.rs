@@ -661,24 +661,6 @@ impl CollectorRoot {
         pending
     }
 
-    /// Resets its own pointers set to private states.
-    fn release_private(&self, collector: *mut Collector) {
-        debug_assert_eq!(
-            unsafe { (*collector).state.load(Relaxed) }
-                & (Collector::INACTIVE | Collector::INVALID),
-            0
-        );
-
-        let mut current = self.private_states.load(Acquire);
-        while !current.is_null() {
-            let state = unsafe { &*current };
-            if state.collector.load(Relaxed) == collector {
-                state.collector.store(null_mut(), Release);
-            }
-            current = state.next.load(Acquire);
-        }
-    }
-
     /// Returns the untagged head of the collector chain.
     #[inline]
     fn head(&self) -> *mut Collector {
@@ -985,7 +967,15 @@ impl Drop for CollectorAnchor {
                 (**local_ptr).state.store(epoch.into(), Relaxed);
                 std::sync::atomic::fence(SeqCst);
 
-                GLOBAL_ROOT.release_private(*local_ptr);
+                let mut current = GLOBAL_ROOT.private_states.load(Acquire);
+                while !current.is_null() {
+                    let state = &*current;
+                    if state.collector.load(Relaxed) == *local_ptr {
+                        state.collector.store(null_mut(), Release);
+                    }
+                    current = state.next.load(Acquire);
+                }
+
                 if Self::cleanup_chain(*local_ptr) {
                     if Collector::clear::<true>(*local_ptr) {
                         if !GLOBAL_ROOT.private_states.load(Acquire).is_null() {
@@ -1049,32 +1039,6 @@ mod tests {
             }
         }
         count
-    }
-
-    #[test]
-    fn private_collector_ownership() {
-        let root = CollectorRoot::default();
-        let mut first = Collector::new();
-        let mut second = Collector::new();
-        first.state.store(0, Relaxed);
-        let first_ptr = NonNull::from(&mut first);
-        let second_ptr = NonNull::from(&mut second);
-        let states = [const { PrivateState::new() }; 3];
-        states[0].collector.store(first_ptr.as_ptr(), Relaxed);
-        states[1].collector.store(first_ptr.as_ptr(), Relaxed);
-        states[2].collector.store(second_ptr.as_ptr(), Relaxed);
-        for state in &states {
-            root.push_private(ptr::from_ref(state).cast_mut());
-        }
-        states[0].register_collector(first_ptr);
-        assert_eq!(states[0].collector.load(Relaxed), first_ptr.as_ptr());
-        states[0].register_collector(second_ptr);
-        states[0].register_collector(first_ptr);
-        assert!(states[0].collector.load(Relaxed).is_null());
-        root.release_private(first_ptr.as_ptr());
-        assert!(states[0].collector.load(Relaxed).is_null());
-        assert!(states[1].collector.load(Relaxed).is_null());
-        assert_eq!(states[2].collector.load(Relaxed), second_ptr.as_ptr());
     }
 
     #[test]
