@@ -35,9 +35,18 @@ use super::{Guard, Owned, Shared};
 ///
 /// # Safety
 ///
-/// Using [`PrivateCollector`] for types that do not implement [`Send`] is unsafe, as their
-/// instances may be dropped on an arbitrary thread. See [`collect_owned`](Self::collect_owned) and
-/// [`collect_shared`](Self::collect_shared) for more safety notes.
+/// Types that do not implement [`Send`] may be collected only if this private collector is
+/// used and dropped exclusively on the collecting thread, before its thread-local collector shuts
+/// down. Periodic reclamation stays on that thread until another thread collects an instance or
+/// the collecting thread shuts down; afterward, any thread may reclaim the collected instances.
+/// A thread-confined container must therefore prevent this private collector from escaping its
+/// thread. A private collector surviving thread termination must contain only instances safe to
+/// drop on another thread.
+///
+/// Thread-local destructor ordering is not deterministic. A private collector stored in a
+/// thread-local variable may be dropped after the thread-local collector has shut down, so that
+/// arrangement does not guarantee thread-confined reclamation.
+/// See [`collect_owned`](Self::collect_owned) and [`collect_shared`](Self::collect_shared).
 #[derive(Debug)]
 pub struct PrivateCollector {
     /// Lazily acquired arena state, closed on drop and retired by a scanner.
@@ -74,10 +83,10 @@ impl PrivateCollector {
     /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) still point to the memory held by the
     /// [`Owned`].
     ///
-    /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
-    /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
-    /// shared among multiple threads. The [`Send`] constraint is intentionally not enforced at
-    /// compile time for more flexibility.
+    /// Additionally, `T` must implement [`Send`] unless this private collector is used and dropped
+    /// exclusively on the collecting thread, before that thread's collector shuts down. Collecting
+    /// from another thread or surviving thread termination permits arbitrary threads to reclaim
+    /// all collected instances. These requirements are intentionally not enforced at compile time.
     ///
     /// # Examples
     ///
@@ -107,10 +116,10 @@ impl PrivateCollector {
     /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) still point to the memory held by the
     /// [`Shared`].
     ///
-    /// Additionally, `T` must implement [`Send`] because its instances may be dropped on an
-    /// arbitrary thread: for example, when the [`PrivateCollector`] is moved across threads or
-    /// shared among multiple threads. The [`Send`] constraint is intentionally not enforced at
-    /// compile time for more flexibility.
+    /// Additionally, `T` must implement [`Send`] unless this private collector is used and dropped
+    /// exclusively on the collecting thread, before that thread's collector shuts down. Collecting
+    /// from another thread or surviving thread termination permits arbitrary threads to reclaim
+    /// all collected instances. These requirements are intentionally not enforced at compile time.
     ///
     /// # Examples
     ///
@@ -148,7 +157,7 @@ impl PrivateCollector {
         if catch_unwind(|| {
             let mut state = self.state.load(Acquire);
             if state.is_null() {
-                let candidate = PrivateState::register();
+                let candidate = PrivateState::register(guard.collector_ptr());
                 match self
                     .state
                     .compare_exchange(null_mut(), candidate, Release, Acquire)
@@ -165,7 +174,10 @@ impl PrivateCollector {
             }
             // Safe borrowing excludes concurrent PrivateCollector::drop; the active
             // guard also protects any registered state encountered during initialization.
-            unsafe { (*state).push(head, tail, guard.epoch()) };
+            unsafe {
+                (*state).register_collector(guard.collector_ptr());
+                (*state).push(head, tail, guard.epoch());
+            }
             guard.set_has_garbage();
         })
         .is_err()

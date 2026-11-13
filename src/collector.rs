@@ -48,9 +48,11 @@ pub(super) struct CollectorRoot {
     private_states: AtomicPtr<PrivateState>,
 }
 
-/// Private retirement ownership is independent of the thread accepting an instance.
+/// Private retirement is thread-confined until accepted by multiple collectors or orphaned.
 #[repr(align(128))]
 pub(super) struct PrivateState {
+    /// Exclusive reclaiming collector, or null once cross-thread reclamation is allowed.
+    collector: AtomicPtr<Collector>,
     /// Retired links grouped by epoch.
     garbage_bags: [AtomicPtr<Link>; 4],
     /// Detached ready chains, kept separate to avoid tail walks under the chain lock.
@@ -493,7 +495,8 @@ impl Collector {
 
             // Publish the retry state before callbacks.
             (*this_ptr.as_ptr()).next_epoch_update = next_epoch_update;
-            if !begin_ptr.is_null() && CollectorRoot::reclaim_private(begin_ptr, end_ptr) {
+            if !begin_ptr.is_null() && CollectorRoot::reclaim_private(this_ptr, begin_ptr, end_ptr)
+            {
                 Self::set_has_garbage(this_ptr);
             }
             *retry_guard.val() = false;
@@ -578,7 +581,6 @@ impl CollectorRoot {
         let mut has_pending = false;
         while !current.is_null() {
             // SAFETY: only this chain-lock owner can remove and retire nodes.
-            // Registration only prepends initialized states; readers hold active Guards.
             let state = unsafe { &*current };
             let next = state.next.load(Acquire);
             if state.closed.load(Acquire) {
@@ -612,7 +614,9 @@ impl CollectorRoot {
                     begin_ptr = current;
                 }
                 end_ptr = current;
+                has_pending = true;
             }
+
             has_pending |= state
                 .garbage_bags
                 .iter()
@@ -620,23 +624,30 @@ impl CollectorRoot {
             prev = current;
             current = next;
         }
-        // Concurrent first registrations and retirements schedule their own scans.
         (begin_ptr, end_ptr, has_pending)
     }
 
     /// Drains the captured ready-state range under a live guard, outside the chain lock.
-    /// Returns whether a queue was contended and therefore needs another reclamation attempt.
-    fn reclaim_private(begin_ptr: *mut PrivateState, end_ptr: *mut PrivateState) -> bool {
+    ///
+    /// Returns whether queued garbage needs another attempt.
+    fn reclaim_private(
+        this_ptr: NonNull<Collector>,
+        begin_ptr: *mut PrivateState,
+        end_ptr: *mut PrivateState,
+    ) -> bool {
         let mut current = begin_ptr;
         let mut pending = false;
         while !current.is_null() {
-            // SAFETY: scan keeps its collector active throughout traversal, callbacks,
-            // and metadata inspection, including when another scan unlinks this node.
             let state = unsafe { &*current };
             if state.has_queued.load(Relaxed) {
                 if let Ok(mut queues) = state.queues.try_lock() {
-                    PrivateState::drain_queues(&mut queues);
-                    state.has_queued.store(false, Relaxed);
+                    let owner = state.collector.load(Acquire);
+                    if owner.is_null() || owner == this_ptr.as_ptr() {
+                        PrivateState::drain_queues(&mut queues);
+                        state.has_queued.store(false, Relaxed);
+                    } else {
+                        pending = true;
+                    }
                 } else {
                     pending = true;
                 }
@@ -644,11 +655,27 @@ impl CollectorRoot {
             if current == end_ptr {
                 break;
             }
-            // Live predecessors can bypass a closed end node during another scan.
-            // In that case continue to null; this guard still protects the entire traversal.
             current = state.next.load(Acquire);
         }
         pending
+    }
+
+    /// Resets its own pointers set to private states.
+    fn release_private(&self, collector: *mut Collector) {
+        debug_assert_eq!(
+            unsafe { (*collector).state.load(Relaxed) }
+                & (Collector::INACTIVE | Collector::INVALID),
+            0
+        );
+
+        let mut current = self.private_states.load(Acquire);
+        while !current.is_null() {
+            let state = unsafe { &*current };
+            if state.collector.load(Relaxed) == collector {
+                state.collector.store(null_mut(), Release);
+            }
+            current = state.next.load(Acquire);
+        }
     }
 
     /// Returns the untagged head of the collector chain.
@@ -663,6 +690,7 @@ impl PrivateState {
     #[inline]
     pub(super) const fn new() -> Self {
         Self {
+            collector: AtomicPtr::new(null_mut()),
             garbage_bags: [const { AtomicPtr::new(null_mut()) }; 4],
             queues: Mutex::new([null_mut(); 4]),
             has_queued: AtomicBool::new(false),
@@ -693,6 +721,7 @@ impl PrivateState {
         );
         debug_assert!(!self.has_queued.load(Relaxed));
 
+        self.collector.store(null_mut(), Relaxed);
         self.closed.store(false, Relaxed);
         self.next.store(null_mut(), Relaxed);
         self.arena_slot = arena_slot;
@@ -705,7 +734,7 @@ impl PrivateState {
     }
 
     /// Allocates and publishes a private state under the caller's live guard.
-    pub(super) fn register() -> *mut Self {
+    pub(super) fn register(collector: NonNull<Collector>) -> *mut Self {
         let ptr = arena::acquire_private();
         let cleanup = Defer::new(ptr, arena::release_private);
         let state = unsafe { &*ptr };
@@ -713,9 +742,24 @@ impl PrivateState {
         {
             let _queues = state.queues.lock().unwrap();
         }
+        // The anchor is inaccessible during its destructor. Cleanup callbacks may register
+        // states after the collector is detached, so those states must never claim ownership.
+        let owner = COLLECTOR_ANCHOR
+            .try_with(|_| collector.as_ptr())
+            .unwrap_or(null_mut());
+        state.collector.store(owner, Relaxed);
         GLOBAL_ROOT.push_private(ptr);
         forget(cleanup);
         ptr
+    }
+
+    /// Permanently permits cross-thread reclamation when another collector accepts garbage.
+    #[inline]
+    pub(super) fn register_collector(&self, collector: NonNull<Collector>) {
+        let owner = self.collector.load(Relaxed);
+        if !owner.is_null() && owner != collector.as_ptr() {
+            self.collector.store(null_mut(), Release);
+        }
     }
 
     /// Publishes a retired chain without locking, relying on a live guard to prevent bucket reuse.
@@ -933,14 +977,21 @@ impl Drop for CollectorAnchor {
                     return;
                 }
 
+                // Pin the epoch while this collector is still linked.
+                let epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
+                (**local_ptr).epoch = epoch;
+                (**local_ptr).num_readers = 1;
+                (**local_ptr).state.store(epoch.into(), Relaxed);
+                std::sync::atomic::fence(SeqCst);
+
+                GLOBAL_ROOT.release_private(*local_ptr);
                 if Self::cleanup_chain(*local_ptr) {
                     if Collector::clear::<true>(*local_ptr) {
-                        // No thread collectors remain. Private states created even by
-                        // cleanup callbacks need a global mark for the next collector.
                         if !GLOBAL_ROOT.private_states.load(Acquire).is_null() {
                             mark_scan_enforced();
                         }
                         let this_ptr = *local_ptr;
+                        (*this_ptr).num_readers = 0;
                         *local_ptr = null_mut();
                         arena::release(this_ptr);
                         return;
@@ -948,6 +999,7 @@ impl Drop for CollectorAnchor {
                     Collector::push(*local_ptr);
                 }
 
+                (**local_ptr).num_readers = 0;
                 (**local_ptr).state.fetch_or(Collector::INVALID, Release);
                 *local_ptr = null_mut();
                 mark_scan_enforced();
@@ -989,7 +1041,6 @@ mod tests {
 
     fn retired_count(this_ptr: NonNull<Collector>) -> usize {
         let mut count = 0;
-        // The test exclusively owns this collector and all its retired states.
         for mut link in unsafe { (*this_ptr.as_ptr()).bag.pop_all() } {
             while !link.is_null() {
                 count += 1;
@@ -1000,11 +1051,36 @@ mod tests {
     }
 
     #[test]
+    fn private_collector_ownership() {
+        let root = CollectorRoot::default();
+        let mut first = Collector::new();
+        let mut second = Collector::new();
+        let first_ptr = NonNull::from(&mut first);
+        let second_ptr = NonNull::from(&mut second);
+        first.state.store(0, Relaxed);
+        let states = [const { PrivateState::new() }; 3];
+        states[0].collector.store(first_ptr.as_ptr(), Relaxed);
+        states[1].collector.store(first_ptr.as_ptr(), Relaxed);
+        states[2].collector.store(second_ptr.as_ptr(), Relaxed);
+        for state in &states {
+            root.push_private(ptr::from_ref(state).cast_mut());
+        }
+        states[0].register_collector(first_ptr);
+        assert_eq!(states[0].collector.load(Relaxed), first_ptr.as_ptr());
+        states[0].register_collector(second_ptr);
+        states[0].register_collector(first_ptr);
+        assert!(states[0].collector.load(Relaxed).is_null());
+        root.release_private(first_ptr.as_ptr());
+        assert!(states[0].collector.load(Relaxed).is_null());
+        assert!(states[1].collector.load(Relaxed).is_null());
+        assert_eq!(states[2].collector.load(Relaxed), second_ptr.as_ptr());
+    }
+
+    #[test]
     fn private_queue_survives_panicking_payload_drop() {
         struct PanicOnDrop;
         impl Drop for PanicOnDrop {
             fn drop(&mut self) {
-                // Even the second payload would panic if it were dropped.
                 std::panic::panic_any(PanicOnDrop);
             }
         }
@@ -1080,7 +1156,6 @@ mod tests {
         for pointer in pointers {
             root.push_private(pointer);
         }
-        // Remove head, interior, and tail, leaving the two live states linked.
         for index in [0, 2, 4] {
             states[index].closed.store(true, Release);
         }
@@ -1091,7 +1166,6 @@ mod tests {
         assert_eq!(root.private_states.load(Acquire), pointers[3]);
         assert_eq!(states[3].next.load(Acquire), pointers[1]);
         assert!(states[1].next.load(Acquire).is_null());
-        // Removed nodes keep their old next links for already pinned traversals.
         assert_eq!(states[4].next.load(Acquire), pointers[3]);
         assert_eq!(states[2].next.load(Acquire), pointers[1]);
         assert_eq!(retired_count(this_ptr), 3);

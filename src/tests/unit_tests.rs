@@ -878,6 +878,31 @@ fn private_collector_arena_first_publication() {
 }
 
 #[test]
+fn private_collector_non_send_stays_on_collecting_thread() {
+    let collector = PrivateCollector::new();
+    let value = std::rc::Rc::new(());
+    unsafe {
+        // The !Send value and its private collector stay on this thread until destruction.
+        collector.collect_owned(Owned::new_unchecked(value.clone()), &Guard::new());
+    }
+    thread::spawn(|| {
+        for _ in 0..512 {
+            Guard::new().accelerate();
+        }
+    })
+    .join()
+    .unwrap();
+    // Foreign scanners can advance epochs, but cannot destroy the retired Rc.
+    assert_eq!(std::rc::Rc::strong_count(&value), 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::rc::Rc::strong_count(&value) != 1 {
+        assert!(Instant::now() < deadline);
+        Guard::new().accelerate();
+    }
+    drop(collector);
+}
+
+#[test]
 fn private_collector_periodic_cadence() {
     let collector = PrivateCollector::new();
     let dropped = Arc::new(AtomicUsize::new(0));

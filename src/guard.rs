@@ -173,6 +173,12 @@ impl Guard {
     pub fn defer_execute<F: Send + 'static + FnOnce()>(&self, f: F) {
         Collector::collect(self.collector_ptr, DeferredClosure::alloc(f));
     }
+
+    /// Returns a pointer to the [`Collector`].
+    #[inline]
+    pub(super) const fn collector_ptr(&self) -> NonNull<Collector> {
+        self.collector_ptr
+    }
 }
 
 impl Default for Guard {
