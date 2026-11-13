@@ -18,20 +18,11 @@ use super::{Guard, Owned, Shared};
 /// advances from their retirement epoch; contention may delay reclamation further. Retirement state
 /// is shared across threads and allocated lazily; subsequent publication uses lock-free insertion.
 ///
-/// Dropping the collector acquires the queue mutex, waits for ongoing destruction, and drains
-/// remaining instances.
-/// Destructors run under that mutex, but never under the collector-chain lock; scanners use `try_lock`.
-/// Unwinding destructor panics are caught, but may leave the affected allocation unreclaimed.
-///
 /// # Recursive reclamation
 ///
 /// Destructors may collect additional instances and drop other private collectors, provided their
 /// synchronous destruction dependencies are acyclic. A destructor must not drop its own collecting
-/// private collector (including its last owning `Arc`), directly or through other destructors.
-/// For example, an X-collected instance dropping Y, whose collected instance drops X, deadlocks when
-/// X waits for the original destructor to finish. Waiting for a thread whose private-collector
-/// drop waits for the current destructor likewise deadlocks. These cycles are not detected.
-/// Ordering between destructors executing on different threads is unspecified.
+/// [`PrivateCollector`] directly or through other destructors.
 ///
 /// # Safety
 ///

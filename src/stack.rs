@@ -373,9 +373,7 @@ impl<T> Stack<T> {
     /// ```
     #[inline]
     pub fn is_empty(&self) -> bool {
-        let guard = Guard::new();
-        self.cleanup_newest(self.newest.load(Acquire, &guard), &guard)
-            .is_null()
+        self.peek_with(|e| e.is_none())
     }
 
     /// Returns a newest-first [`Iter`] without snapshot guarantees.

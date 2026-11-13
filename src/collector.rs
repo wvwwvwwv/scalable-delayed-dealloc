@@ -563,7 +563,7 @@ impl CollectorRoot {
 
     /// Processes private states under the chain lock.
     ///
-    /// Returns the inclusive ready-state range and whether epoch buckets still contain garbage.
+    /// Returns the inclusive ready-state range and whether queued or bucketed garbage remains.
     fn scan_private(
         &self,
         this_ptr: NonNull<Collector>,
@@ -617,10 +617,11 @@ impl CollectorRoot {
                 has_pending = true;
             }
 
-            has_pending |= state
-                .garbage_bags
-                .iter()
-                .any(|bucket| !bucket.load(Relaxed).is_null());
+            has_pending = has_pending
+                || state
+                    .garbage_bags
+                    .iter()
+                    .any(|bucket| !bucket.load(Relaxed).is_null());
             prev = current;
             current = next;
         }
@@ -640,9 +641,9 @@ impl CollectorRoot {
         while !current.is_null() {
             let state = unsafe { &*current };
             if state.has_queued.load(Relaxed) {
-                if let Ok(mut queues) = state.queues.try_lock() {
-                    let owner = state.collector.load(Acquire);
-                    if owner.is_null() || owner == this_ptr.as_ptr() {
+                let owner = state.collector.load(Acquire);
+                if owner.is_null() || owner == this_ptr.as_ptr() {
+                    if let Ok(mut queues) = state.queues.try_lock() {
                         PrivateState::drain_queues(&mut queues);
                         state.has_queued.store(false, Relaxed);
                     } else {
@@ -1055,9 +1056,9 @@ mod tests {
         let root = CollectorRoot::default();
         let mut first = Collector::new();
         let mut second = Collector::new();
+        first.state.store(0, Relaxed);
         let first_ptr = NonNull::from(&mut first);
         let second_ptr = NonNull::from(&mut second);
-        first.state.store(0, Relaxed);
         let states = [const { PrivateState::new() }; 3];
         states[0].collector.store(first_ptr.as_ptr(), Relaxed);
         states[1].collector.store(first_ptr.as_ptr(), Relaxed);
