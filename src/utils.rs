@@ -47,4 +47,3 @@ pub(super) fn ignore_panic<F: FnOnce()>(cleanup: F) {
 pub(super) fn drop_panic_error(payload: Box<dyn Any + Send>) {
     let _ = catch_unwind(AssertUnwindSafe(|| drop(payload))).map_err(forget);
 }
-
