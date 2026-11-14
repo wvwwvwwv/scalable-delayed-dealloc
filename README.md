@@ -227,4 +227,4 @@ assert!(stack.pop().is_none());
 
 ## [Changelog](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/src/branch/main/CHANGELOG.md)
 
-[^1]: dropping a `PrivateCollector` may wait for ongoing destruction to finish.
+[^1]: Dropping a `PrivateCollector` may wait for ongoing destruction to finish.

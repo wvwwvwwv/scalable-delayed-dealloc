@@ -71,7 +71,7 @@ impl PrivateCollector {
     ///
     /// This method is unsafe because it manually manages the lifetime of the underlying memory. The
     /// caller must ensure that the [`PrivateCollector`] is not dropped while any
-    /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) still point to the memory held by the
+    /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointers still point to the memory held by the
     /// [`Owned`].
     ///
     /// Additionally, `T` must implement [`Send`] unless this private collector is used and dropped
@@ -104,7 +104,7 @@ impl PrivateCollector {
     ///
     /// This method is unsafe because it manually manages the lifetime of the underlying memory. The
     /// caller must ensure that the [`PrivateCollector`] is not dropped while any
-    /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) still point to the memory held by the
+    /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointers still point to the memory held by the
     /// [`Shared`].
     ///
     /// Additionally, `T` must implement [`Send`] unless this private collector is used and dropped

@@ -856,7 +856,6 @@ fn private_collector_non_send() {
     let collector = PrivateCollector::new();
     let value = std::rc::Rc::new(());
     unsafe {
-        // The !Send value and its private collector stay on this thread until destruction.
         collector.collect_owned(Owned::new_unchecked(value.clone()), &Guard::new());
     }
     thread::spawn(|| {
@@ -1104,8 +1103,6 @@ fn private_collector_nested_late_payload() {
     let failed = Arc::new(AtomicBool::new(false));
     let guard = Guard::new();
     unsafe {
-        // Retire the holder BEFORE its inner payload. Retirement order is not a
-        // dependency order; nested purge must still be able to claim the payload.
         outer.collect_owned(
             Owned::new(Holder {
                 collector: Some(inner.clone()),
@@ -1190,7 +1187,6 @@ fn private_collector_construct() {
                 );
             }
             drop(collector);
-            // A callback holding the outer queue mutex must be able to join a scanner.
             thread::spawn(|| Guard::new().accelerate()).join().unwrap();
             self.failed.store(self.dropped.load(Relaxed) != 2, Relaxed);
             self.completed.fetch_add(1, Relaxed);
@@ -1335,7 +1331,6 @@ fn private_collector_purge() {
                             private.collect_owned(Owned::new(42_usize), &Guard::new());
                         });
                     });
-                    // Synchronously close shared retirement state after cross-thread collection.
                     drop(private);
                     thread::yield_now();
                 }
@@ -2063,7 +2058,6 @@ fn stack_mpsc() {
                 barrier.wait();
                 let mut cnt = 0;
                 while thread_id == 0 && cnt < workload_size * (NUM_THREADS - 1) {
-                    // Consumer.
                     let popped = stack.pop_all();
                     while let Some(e) = popped.pop() {
                         assert_ne!(e.1, 0);

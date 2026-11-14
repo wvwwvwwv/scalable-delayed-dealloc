@@ -239,7 +239,7 @@
 
 * Compatible with the [`Miri`](https://github.com/rust-lang/miri) memory leak checker.
 * Make `Collectible` private since it is unsafe.
-* Remove `Guard::defer` which depends on `Collectible`.
+* Remove `Guard::defer`, which depends on `Collectible`.
 * Remove `prepare`.
 
 ## 2.1.0
@@ -270,7 +270,7 @@
 
 ## 1.3.0
 
-* Add `Epoch`
+* Add `Epoch`.
 * Add `Guard::epoch`.
 
 ## 1.2.0

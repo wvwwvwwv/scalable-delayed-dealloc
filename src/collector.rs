@@ -188,7 +188,7 @@ impl Collector {
                     // [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/).
                     //
                     // The rationale behind the code is that it compiles to `lock xchg` that practically
-                    // acts as a full memory barrier which is generally faster than `mfence`.
+                    // acts as a full memory barrier, which is generally faster than `mfence`.
                     (*this_ptr.as_ptr()).state.swap(new_epoch.into(), SeqCst);
                 }
 
@@ -248,8 +248,8 @@ impl Collector {
     /// Returns the current global epoch value.
     #[inline]
     pub(super) fn current_epoch() -> Epoch {
-        // It is called by an active `Guard`, therefore it is after a `SeqCst` memory barrier. Each
-        // epoch update is preceded by another `SeqCst` memory barrier, therefore those two events
+        // It is called by an active `Guard`; therefore, it is after a `SeqCst` memory barrier. Each
+        // epoch update is preceded by another `SeqCst` memory barrier; therefore, those two events
         // are globally ordered. If the `SeqCst` event during the `Guard` creation happened before
         // the other `SeqCst` event, this will either load the last previous epoch value, or the
         // current value. If not, it is guaranteed that it reads the latest global epoch value.

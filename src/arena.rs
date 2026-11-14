@@ -58,7 +58,7 @@ fn acquire_from<T>(
         if ptr.is_null() {
             let mut allocation = Box::<Arena<T>>::new_uninit();
             // Initialize in place to avoid an arena-sized temporary on the stack.
-            // Arena's C layout puts the entry array at the allocation's start.
+            // The arena's C layout puts the entry array at the allocation's start.
             let slots = unsafe {
                 from_raw_parts_mut(
                     allocation.as_mut_ptr().cast::<MaybeUninit<T>>(),

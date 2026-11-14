@@ -512,7 +512,7 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
                                 return None;
                             }
 
-                            // The array was empty, thus rolling back the change.
+                            // The array was empty; thus, roll back the change.
                             let val = unsafe { (*self.storage.get())[index].as_ptr().read() };
                             self.metadata.fetch_and(!(1_usize << index), Release);
                             return Some(val);
