@@ -5,7 +5,7 @@
 
 A scalable lock-free delayed memory reclaimer that emulates garbage collection by tracking memory reachability.
 
-The delayed deallocation algorithm is based on a variant of epoch-based reclamation. Ordinary retirement uses thread-local queues; `PrivateCollector` uses shared retirement states and supports synchronous reclamation on drop. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users may find `sdd` more straightforward to use, as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire their contained values when the owning handle or last strong reference is dropped.
+The delayed deallocation algorithm is based on a variant of epoch-based reclamation. Ordinary retirement uses thread-local queues; `PrivateCollector` supports shared retirement and synchronous reclamation on drop. It is similar to [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/); however, users may find `sdd` more straightforward to use, as it provides both smart pointer and raw pointer types. For instance, `sdd::AtomicOwned`, `sdd::Owned`, `sdd::AtomicShared`, and `sdd::Shared` automatically retire their contained values when the owning handle or last strong reference is dropped.
 
 ## Features
 
@@ -128,7 +128,7 @@ drop(private_collector);
 
 ## Memory Overhead
 
-Managed allocations store an intrusive link alongside the value: an `AtomicPtr<()>` for linking or reference counting and a deallocation function pointer. Ordinary retirement queues are thread-local; private retirement queues belong to shared `PrivateCollector` states.
+Managed allocations store an intrusive link alongside the value: an `AtomicPtr<()>` for linking or reference counting and a deallocation function pointer. Ordinary retirement queues are thread-local; private retirement queues are managed by their `PrivateCollector`.
 
 ## Performance
 
@@ -227,4 +227,4 @@ assert!(stack.pop().is_none());
 
 ## [Changelog](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/src/branch/main/CHANGELOG.md)
 
-[^1]: `PrivateCollector` uses a queue mutex while running destructors. Scanners skip contended queues without waiting; dropping a private collector waits for ongoing destruction to finish.
+[^1]: dropping a `PrivateCollector` may wait for ongoing destruction to finish.

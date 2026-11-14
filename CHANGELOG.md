@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.10.1
+
+* Harden thread-local shutdown, panic, and OOM handling.
+
 ## 4.10.0
 
 * Support `!Send` values in thread-confined `PrivateCollector` instances.

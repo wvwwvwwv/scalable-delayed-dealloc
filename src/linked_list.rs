@@ -5,6 +5,7 @@ use std::ops::{Deref, DerefMut};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::Ordering::{self, AcqRel, Acquire, Relaxed};
 
+use super::utils::ignore_panic;
 use super::{AtomicShared, Guard, Ptr, Shared, Tag};
 
 /// [`LinkedList`] is a trait that implements lock-free singly linked list operations.
@@ -387,7 +388,7 @@ impl<T> LinkedEntry<T> {
     /// Call at most once per entry, and never access the removed value through the entry afterward.
     /// The entry must not be accessed through [`LinkedList`] methods after extraction.
     #[inline]
-    pub(crate) unsafe fn take_inner(&mut self) -> T {
+    pub(super) const unsafe fn take_inner(&mut self) -> T {
         unsafe { self.instance.take().unwrap_unchecked() }
     }
 
@@ -400,9 +401,15 @@ impl<T> LinkedEntry<T> {
         }
     }
 
+    /// Detaches the forward link and marks this entry deleted.
+    #[inline]
+    pub(super) fn take_next(&self) -> Option<Shared<Self>> {
+        self.next.swap((None, Tag::Second), AcqRel).0
+    }
+
     /// Returns a reference to `next`.
     #[inline]
-    pub(super) fn next(&self) -> &AtomicShared<Self> {
+    pub(super) const fn next(&self) -> &AtomicShared<Self> {
         &self.next
     }
 }
@@ -463,10 +470,12 @@ impl<T> Drop for LinkedEntry<T> {
     #[inline]
     fn drop(&mut self) {
         if !self.next.is_null(Relaxed) {
-            let guard = Guard::new();
-            if let Some(next_entry) = self.next.load(Relaxed, &guard).as_ref() {
-                next_ptr_recursive(next_entry, Relaxed, 64, &guard);
-            }
+            ignore_panic(|| {
+                let guard = Guard::new();
+                if let Some(next_entry) = self.next.load(Relaxed, &guard).as_ref() {
+                    next_ptr_recursive(next_entry, Relaxed, 64, &guard);
+                }
+            });
         }
     }
 }

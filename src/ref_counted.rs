@@ -57,6 +57,7 @@ impl<T> RefCounted<T> {
                 #[inline]
                 |r| {
                     if r.addr() & 1 == 1 {
+                        assert!(r.addr() <= usize::MAX - 2, "reference count overflow");
                         Some(r.map_addr(|addr| addr + 2))
                     } else {
                         None
@@ -66,14 +67,11 @@ impl<T> RefCounted<T> {
             .is_ok()
     }
 
-    /// Returns a mutable reference to the instance if the number of owners is `1`.
+    /// Returns `true` if there is only one strong owner.
     #[inline]
-    pub(super) fn get_mut_shared(&mut self) -> Option<&mut T> {
-        if self.link.ref_cnt().load(Relaxed).addr() == 1 {
-            Some(&mut self.instance)
-        } else {
-            None
-        }
+    pub(super) fn is_unique(&self) -> bool {
+        // Observe prior owners' released accesses before granting exclusive access.
+        self.link.ref_cnt().load(Acquire).addr() == 1
     }
 
     /// Returns a mutable reference to the instance if it is uniquely owned.
@@ -94,7 +92,7 @@ impl<T> RefCounted<T> {
         let mut current = self.link.ref_cnt().load(Relaxed);
         loop {
             debug_assert_eq!(current.addr() & 1, 1);
-            debug_assert!(current.addr() <= usize::MAX - 2, "reference count overflow");
+            assert!(current.addr() <= usize::MAX - 2, "reference count overflow");
             match self.link.ref_cnt().compare_exchange_weak(
                 current,
                 current.map_addr(|addr| addr + 2),
@@ -159,7 +157,7 @@ impl<T> RefCounted<T> {
     /// Passes a pointer to [`RefCounted`] to the garbage collector.
     #[inline]
     pub(super) fn pass_to_collector(ptr: *mut Self) {
-        Collector::collect(Collector::current(), Self::link_ptr(ptr).cast_mut());
+        Collector::collect_or_fallback(Self::link_ptr(ptr).cast_mut());
     }
 }
 

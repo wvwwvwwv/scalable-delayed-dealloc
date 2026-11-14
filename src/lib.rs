@@ -50,6 +50,7 @@ mod arena;
 mod collector;
 mod link;
 mod ref_counted;
+mod utils;
 
 #[cfg(test)]
 mod tests;

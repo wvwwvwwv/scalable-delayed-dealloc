@@ -225,7 +225,11 @@ impl<T> Shared<T> {
     /// ```
     #[inline]
     pub unsafe fn get_mut(&mut self) -> Option<&mut T> {
-        unsafe { self.ptr.as_ptr().as_mut().and_then(|r| r.get_mut_shared()) }
+        if unsafe { self.ptr.as_ref().is_unique() } {
+            Some(unsafe { &mut *RefCounted::inst_ptr(self.ptr.as_ptr()).cast_mut() })
+        } else {
+            None
+        }
     }
 
     /// Provides a raw pointer to the instance.

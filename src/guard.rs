@@ -5,9 +5,10 @@ use super::Epoch;
 use super::collector::Collector;
 use super::link::DeferredClosure;
 
-/// [`Guard`] allows the user to read [`AtomicOwned`](super::AtomicOwned),
-/// [`AtomicShared`](super::AtomicShared), and [`AtomicRaw`](super::AtomicRaw) while keeping the
-/// underlying instance pinned in the current thread.
+/// [`Guard`] protects memory accessed through atomic pointers in the current thread.
+///
+/// It allows reading [`AtomicOwned`](super::AtomicOwned), [`AtomicShared`](super::AtomicShared),
+/// and [`AtomicRaw`](super::AtomicRaw) while keeping the underlying instance pinned.
 ///
 /// An active guard pins the epoch announced by its thread. The global epoch may advance once,
 /// but cannot advance again until that thread drops all its guards and becomes quiescent.
@@ -23,7 +24,8 @@ impl Guard {
     ///
     /// # Panics
     ///
-    /// Panics if the maximum number of [`Guard`] instances in a thread, `u32::MAX`, is exceeded.
+    /// Panics if the maximum number of [`Guard`] instances in a thread, `u32::MAX`, is exceeded,
+    /// or if the thread-local garbage collector is no longer available during shutdown.
     ///
     /// # Examples
     ///

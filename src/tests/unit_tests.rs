@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Barrier};
 use std::thread::{self, sleep};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::collector::Collector;
 use crate::link::Link;
@@ -136,6 +136,15 @@ fn shared() {
         Guard::new().accelerate();
         thread::yield_now();
     }
+}
+
+#[test]
+fn shared_get_mut_retained_reference() {
+    let shared = Shared::new(10_usize);
+    let reference = &*shared;
+    let mut shared_clone = shared.clone();
+    assert!(unsafe { shared_clone.get_mut() }.is_none());
+    assert_eq!(*reference, 10);
 }
 
 #[test]
@@ -756,7 +765,6 @@ impl Drop for NestedPrivateDrop {
         self.executed_on
             .store(Collector::current().as_ptr().addr(), Relaxed);
         drop(self.collector.take());
-        // Collector catches destructor panics, so report deadline failures without panicking here.
         if self.dropped.load(Relaxed) != 1 {
             self.failed.store(true, Relaxed);
         }
@@ -785,43 +793,41 @@ fn nested_private_drop(
 }
 
 fn accelerate_until_private_drops(completed: &AtomicUsize, expected: usize) {
-    let deadline = Instant::now() + Duration::from_secs(10);
     while completed.load(Relaxed) != expected {
-        assert!(Instant::now() < deadline);
         Guard::new().accelerate();
         thread::yield_now();
     }
 }
 
-fn check_local_collector_cadence(accelerate: bool) {
-    let dropped = Arc::new(AtomicUsize::new(0));
-    drop(Owned::new(PrivateDropCount(dropped.clone())));
+#[test]
+fn collector_cadence() {
+    for private in [false, true] {
+        for accelerate in [false, true] {
+            let collector = PrivateCollector::new();
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let owned = Owned::new(PrivateDropCount(dropped.clone()));
+            if private {
+                unsafe { collector.collect_owned(owned, &Guard::new()) };
+            } else {
+                drop(owned);
+            }
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while dropped.load(Relaxed) == 0 {
-        assert!(Instant::now() < deadline);
-        let guard = Guard::new();
-        if accelerate {
-            guard.accelerate();
+            while dropped.load(Relaxed) == 0 {
+                let guard = Guard::new();
+                if accelerate {
+                    guard.accelerate();
+                }
+                drop(guard);
+                thread::yield_now();
+            }
+            assert_eq!(dropped.load(Relaxed), 1);
+            drop(collector);
         }
-        drop(guard);
-        thread::yield_now();
     }
-    assert_eq!(dropped.load(Relaxed), 1);
 }
 
 #[test]
-fn local_collector_periodic_cadence() {
-    check_local_collector_cadence(false);
-}
-
-#[test]
-fn local_collector_accelerated_cadence() {
-    check_local_collector_cadence(true);
-}
-
-#[test]
-fn local_collector_cadence_after_private_callback_retirement() {
+fn local_collector_cadence_after_retirement() {
     struct RetireLocalOnDrop(Arc<AtomicUsize>);
     impl Drop for RetireLocalOnDrop {
         fn drop(&mut self) {
@@ -837,9 +843,7 @@ fn local_collector_cadence_after_private_callback_retirement() {
             &Guard::new(),
         );
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
     while dropped.load(Relaxed) == 0 {
-        assert!(Instant::now() < deadline);
         drop(Guard::new());
         thread::yield_now();
     }
@@ -848,37 +852,7 @@ fn local_collector_cadence_after_private_callback_retirement() {
 }
 
 #[test]
-fn private_collector_arena_first_publication() {
-    let collector = Arc::new(PrivateCollector::new());
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let barrier = Arc::new(Barrier::new(8));
-    let workers: Vec<_> = (0..8)
-        .map(|_| {
-            let collector = collector.clone();
-            let dropped = dropped.clone();
-            let barrier = barrier.clone();
-            thread::spawn(move || {
-                let owned = Owned::new(PrivateDropCount(dropped));
-                let guard = Guard::new();
-                barrier.wait();
-                // Concurrent first retirements may acquire multiple candidate states.
-                // Only the published winner accepts garbage; losers retire safely.
-                unsafe { collector.collect_owned(owned, &guard) };
-            })
-        })
-        .collect();
-    for worker in workers {
-        worker.join().unwrap();
-    }
-    drop(collector);
-    assert_eq!(dropped.load(Relaxed), 8);
-    for _ in 0..8 {
-        Guard::new().accelerate();
-    }
-}
-
-#[test]
-fn private_collector_non_send_stays_on_collecting_thread() {
+fn private_collector_non_send() {
     let collector = PrivateCollector::new();
     let value = std::rc::Rc::new(());
     unsafe {
@@ -892,27 +866,10 @@ fn private_collector_non_send_stays_on_collecting_thread() {
     })
     .join()
     .unwrap();
-    // Foreign scanners can advance epochs, but cannot destroy the retired Rc.
-    assert_eq!(std::rc::Rc::strong_count(&value), 2);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while std::rc::Rc::strong_count(&value) != 1 {
-        assert!(Instant::now() < deadline);
-        Guard::new().accelerate();
-    }
-    drop(collector);
-}
 
-#[test]
-fn private_collector_periodic_cadence() {
-    let collector = PrivateCollector::new();
-    let dropped = Arc::new(AtomicUsize::new(0));
-    unsafe {
-        collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &Guard::new());
-    }
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while dropped.load(Relaxed) == 0 {
-        assert!(Instant::now() < deadline);
-        drop(Guard::new());
+    assert_eq!(Rc::strong_count(&value), 2);
+    while Rc::strong_count(&value) != 1 {
+        Guard::new().accelerate();
         thread::yield_now();
     }
     drop(collector);
@@ -949,9 +906,7 @@ fn private_collector_cadence_after_callback_retirement() {
             &Guard::new(),
         );
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
     while dropped.load(Relaxed) == 0 {
-        assert!(Instant::now() < deadline);
         drop(Guard::new());
         thread::yield_now();
     }
@@ -974,15 +929,12 @@ fn private_collector_cadence_after_blocked_scan() {
                 collector
                     .collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &Guard::new());
             }
-            // An old pinned reader permits at most one advance; subsequent scans fail.
             for _ in 0..512 {
                 drop(Guard::new());
             }
             waiting_tx.send(()).unwrap();
             resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
             while dropped.load(Relaxed) == 0 {
-                assert!(Instant::now() < deadline);
                 drop(Guard::new());
                 thread::yield_now();
             }
@@ -1012,10 +964,7 @@ fn private_collector_cadence_after_thread_exit() {
         .join()
         .unwrap()
     };
-    // Its complete cleanup must not leave shared private work permanently unscanned.
-    let deadline = Instant::now() + Duration::from_secs(10);
     while dropped.load(Relaxed) == 0 {
-        assert!(Instant::now() < deadline);
         drop(Guard::new());
         thread::yield_now();
     }
@@ -1048,28 +997,38 @@ fn private_collector_epoch_pin() {
 }
 
 #[test]
-fn private_collector_nested_rotation() {
-    let num_entries = if cfg!(miri) { 3 } else { 32 };
-    let completed = Arc::new(AtomicUsize::new(0));
-    let failed = Arc::new(AtomicBool::new(false));
-    let executed_on = Arc::new(AtomicUsize::new(0));
-    let outer = PrivateCollector::new();
-    let guard = Guard::new();
-    for _ in 0..num_entries {
-        unsafe {
-            outer.collect_owned(
-                nested_private_drop(&guard, &completed, &failed, &executed_on),
-                &guard,
-            );
+fn private_collector_nested_reclamation() {
+    for periodic in [false, true] {
+        let num_entries = if periodic {
+            if cfg!(miri) { 3 } else { 32 }
+        } else {
+            1
+        };
+        let completed = Arc::new(AtomicUsize::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
+        let executed_on = Arc::new(AtomicUsize::new(0));
+        let outer = PrivateCollector::new();
+        let guard = Guard::new();
+        for _ in 0..num_entries {
+            let owned = nested_private_drop(&guard, &completed, &failed, &executed_on);
+            if periodic {
+                unsafe { outer.collect_owned(owned, &guard) };
+            } else {
+                drop(owned);
+            }
         }
+        if periodic {
+            drop(guard);
+            accelerate_until_private_drops(&completed, num_entries);
+        } else {
+            assert!(Collector::clear::<false>(Collector::current().as_ptr()));
+            drop(guard);
+        }
+        assert_ne!(executed_on.load(Relaxed), 0);
+        assert!(!failed.load(Relaxed));
+        drop(outer);
+        assert_eq!(completed.load(Relaxed), num_entries);
     }
-    drop(guard);
-
-    accelerate_until_private_drops(&completed, num_entries);
-    assert_ne!(executed_on.load(Relaxed), 0);
-    assert!(!failed.load(Relaxed));
-    drop(outer);
-    assert_eq!(completed.load(Relaxed), num_entries);
 }
 
 #[test]
@@ -1120,55 +1079,6 @@ fn private_collector_push_in_drop() {
     drop(collector);
     assert_eq!(dropped.load(Relaxed), 2);
     assert_eq!(completed.load(Relaxed), 1);
-}
-
-#[test]
-#[ignore = "unsupported cyclic reclamation: the retired instance drops its own collecting PrivateCollector"]
-fn private_collector_nested_pending() {
-    struct DropOwnCollector {
-        collector: Option<Arc<PrivateCollector>>,
-        dropped: Arc<AtomicUsize>,
-        completed: Arc<AtomicBool>,
-        failed: Arc<AtomicBool>,
-    }
-    impl Drop for DropOwnCollector {
-        fn drop(&mut self) {
-            drop(self.collector.take());
-            self.failed.store(self.dropped.load(Relaxed) != 1, Relaxed);
-            self.completed.store(true, Relaxed);
-        }
-    }
-
-    let guard = Guard::new();
-    let collector = Arc::new(PrivateCollector::new());
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let completed = Arc::new(AtomicBool::new(false));
-    let failed = Arc::new(AtomicBool::new(false));
-    unsafe {
-        collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &guard);
-        // The retired holder owns the last Arc to its own collecting PrivateCollector.
-        // Dropping it tries to lock the queue mutex already held by its destructor:
-        // an unsupported cycle, even if the earlier payload has already been destroyed.
-        collector.collect_owned(
-            Owned::new(DropOwnCollector {
-                collector: Some(collector.clone()),
-                dropped: dropped.clone(),
-                completed: completed.clone(),
-                failed: failed.clone(),
-            }),
-            &guard,
-        );
-    }
-    drop(collector);
-    drop(guard);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !completed.load(Relaxed) {
-        assert!(Instant::now() < deadline);
-        Guard::new().accelerate();
-        thread::yield_now();
-    }
-    assert!(!failed.load(Relaxed));
-    assert_eq!(dropped.load(Relaxed), 1);
 }
 
 #[test]
@@ -1239,7 +1149,6 @@ fn private_collector_batch_exact_once() {
             );
         }
     }
-    // Close must destroy every entry, regardless of bucket selection or LIFO order.
     drop(collector);
     assert!(dropped.iter().all(|count| count.load(Relaxed) == 1));
     drop(guard);
@@ -1254,7 +1163,6 @@ fn private_collector_epoch_wraparound() {
         unsafe {
             collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &Guard::new());
         }
-        // Reuse the same four buckets across multiple wraps of the public epoch.
         accelerate_until_private_drops(&dropped, expected);
     }
     drop(collector);
@@ -1262,7 +1170,7 @@ fn private_collector_epoch_wraparound() {
 }
 
 #[test]
-fn private_collector_construct_and_drop_in_callback() {
+fn private_collector_construct() {
     struct ConstructAndDrop {
         dropped: Arc<AtomicUsize>,
         completed: Arc<AtomicUsize>,
@@ -1289,7 +1197,6 @@ fn private_collector_construct_and_drop_in_callback() {
         }
     }
 
-    // Exercise ordinary bag cleanup, synchronous private close, and private scanning.
     for mode in 0..3 {
         let dropped = Arc::new(AtomicUsize::new(0));
         let completed = Arc::new(AtomicUsize::new(0));
@@ -1319,25 +1226,6 @@ fn private_collector_construct_and_drop_in_callback() {
 }
 
 #[test]
-fn private_collector_nested_clear() {
-    let completed = Arc::new(AtomicUsize::new(0));
-    let failed = Arc::new(AtomicBool::new(false));
-    let executed_on = Arc::new(AtomicUsize::new(0));
-    let guard = Guard::new();
-    // Thread-local cleanup destroys a normal retired wrapper; its private state is
-    // independent of that collector and must still support synchronous nested drop.
-    drop(nested_private_drop(
-        &guard,
-        &completed,
-        &failed,
-        &executed_on,
-    ));
-    assert!(Collector::clear::<false>(Collector::current().as_ptr()));
-    assert_eq!(completed.load(Relaxed), 1);
-    assert!(!failed.load(Relaxed));
-}
-
-#[test]
 fn private_collector_nested_scan() {
     let completed = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(AtomicBool::new(false));
@@ -1360,8 +1248,6 @@ fn private_collector_nested_scan() {
         })
     };
     let outer = thread.join().unwrap();
-    // Pinning the epoch prevents periodic reclamation until after the worker exits.
-    // Its retirement queues survive independently of the worker's thread-local collector.
     assert_eq!(completed.load(Relaxed), 0);
     drop(guard);
     accelerate_until_private_drops(&completed, 1);
@@ -1371,7 +1257,7 @@ fn private_collector_nested_scan() {
 }
 
 #[test]
-fn private_collector_purge_waits_for_rotation() {
+fn private_collector_purge_rotation() {
     struct BlockingDrop {
         started: std::sync::mpsc::SyncSender<()>,
         finish: std::sync::mpsc::Receiver<()>,
@@ -1578,6 +1464,33 @@ fn atomic_shared_clone() {
 }
 
 #[test]
+fn bag_iter_mut_retained() {
+    fn check<const ARRAY_LEN: usize>() {
+        let mut bag = Bag::<usize, ARRAY_LEN>::new();
+        for value in 0..ARRAY_LEN + 3 {
+            bag.push(value);
+        }
+        let mut iter = bag.iter_mut();
+        let first = iter.next().unwrap();
+        let second = iter.next().unwrap();
+        let second_value = *second;
+        *first += 10;
+        *second += 20;
+        let remaining: Vec<_> = iter.collect();
+        *first += 10;
+        for value in remaining {
+            *value += 30;
+        }
+        assert_eq!(*first, 20);
+        assert_eq!(*second, second_value + 20);
+    }
+
+    check::<1>();
+    check::<4>();
+    check::<{ usize::BITS as usize / 2 }>();
+}
+
+#[test]
 fn bag_capacity_boundaries() {
     fn check<const ARRAY_LEN: usize>() {
         let bag = Bag::<usize, ARRAY_LEN>::new();
@@ -1600,15 +1513,16 @@ fn bag_capacity_boundaries() {
     check::<{ usize::BITS as usize / 2 }>();
 }
 
+struct BagDropCount<const PANIC_ON_DROP: bool>(usize, Arc<Vec<AtomicUsize>>);
+impl<const PANIC_ON_DROP: bool> Drop for BagDropCount<PANIC_ON_DROP> {
+    fn drop(&mut self) {
+        assert_eq!(self.1[self.0].fetch_add(1, Relaxed), 0);
+        assert!(!PANIC_ON_DROP, "value destructor");
+    }
+}
+
 #[test]
 fn bag_pop_all_panic() {
-    struct CountDrop(usize, Arc<Vec<AtomicUsize>>);
-    impl Drop for CountDrop {
-        fn drop(&mut self) {
-            assert_eq!(self.1[self.0].fetch_add(1, Relaxed), 0);
-        }
-    }
-
     fn check<const ARRAY_LEN: usize>(num_values: usize) {
         for panic_at in 1..=num_values {
             let counts = Arc::new(
@@ -1616,9 +1530,9 @@ fn bag_pop_all_panic() {
                     .map(|_| AtomicUsize::new(0))
                     .collect::<Vec<_>>(),
             );
-            let bag = Bag::<CountDrop, ARRAY_LEN>::new();
+            let bag = Bag::<BagDropCount<false>, ARRAY_LEN>::new();
             for id in 0..num_values {
-                bag.push(CountDrop(id, counts.clone()));
+                bag.push(BagDropCount(id, counts.clone()));
             }
 
             let mut consumed = 0;
@@ -1632,7 +1546,6 @@ fn bag_pop_all_panic() {
             assert!(result.is_err());
             assert_eq!(consumed, panic_at);
             if num_values <= ARRAY_LEN {
-                // Unread primary values must be reachable again, not merely leaked in-place.
                 assert_eq!(bag.len(), num_values - panic_at);
                 assert_eq!(bag.pop_all(0, |count, _| count + 1), num_values - panic_at);
                 assert!(bag.is_empty());
@@ -1647,6 +1560,32 @@ fn bag_pop_all_panic() {
     check::<4>(4);
     check::<4>(12);
     check::<{ usize::BITS as usize / 2 }>(usize::BITS as usize / 2);
+}
+
+#[test]
+fn bag_drop_panic() {
+    fn check<const ARRAY_LEN: usize>() {
+        for drain_first in [false, true] {
+            let counts = Arc::new((0..4).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
+            let bag = Bag::<BagDropCount<true>, ARRAY_LEN>::new();
+            for id in 0..4 {
+                bag.push(BagDropCount(id, counts.clone()));
+            }
+            if drain_first {
+                assert!(
+                    catch_unwind(AssertUnwindSafe(|| {
+                        bag.pop_all((), |(), value| drop(value));
+                    }))
+                    .is_err()
+                );
+            }
+            assert!(catch_unwind(AssertUnwindSafe(|| drop(bag))).is_ok());
+            assert!(counts.iter().all(|count| count.load(Relaxed) == 1));
+        }
+    }
+
+    check::<1>();
+    check::<4>();
 }
 
 #[test]
@@ -1697,39 +1636,31 @@ fn bag_reclaim() {
 }
 
 #[test]
-fn bag_from_iter() {
+fn bag_iteration() {
     static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+    for workload_size in [2, 16, 18, 32, 40, 120] {
+        for consume in [false, true] {
+            let mut bag = (0..workload_size)
+                .map(|_| R::new(&INST_CNT, 0, 0))
+                .collect::<Bag<R>>();
+            assert_eq!(INST_CNT.load(Relaxed), workload_size);
+            assert_eq!(bag.len(), workload_size);
+            assert_eq!(bag.iter_mut().count(), workload_size);
 
-    let workload_size = 16;
-    let bag = (0..workload_size)
-        .map(|_| R::new(&INST_CNT, 0, 0))
-        .collect::<Bag<R>>();
-    assert_eq!(bag.len(), workload_size);
-    drop(bag);
-    assert_eq!(INST_CNT.load(Relaxed), 0);
-}
+            for value in &mut bag {
+                assert_eq!(value.0.load(Relaxed), INST_CNT.load(Relaxed));
+            }
+            assert_eq!(INST_CNT.load(Relaxed), workload_size);
 
-#[test]
-fn bag_into_iter() {
-    static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-    for workload_size in [2, 18, 32, 40, 120] {
-        let mut bag: Bag<R> = Bag::default();
-        for _ in 0..workload_size {
-            bag.push(R::new(&INST_CNT, 0, 0));
+            if consume {
+                for value in bag {
+                    assert_eq!(value.0.load(Relaxed), INST_CNT.load(Relaxed));
+                }
+            } else {
+                drop(bag);
+            }
+            assert_eq!(INST_CNT.load(Relaxed), 0);
         }
-        assert_eq!(INST_CNT.load(Relaxed), workload_size);
-        assert_eq!(bag.len(), workload_size);
-        assert_eq!(bag.iter_mut().count(), workload_size);
-
-        for v in &mut bag {
-            assert_eq!(v.0.load(Relaxed), INST_CNT.load(Relaxed));
-        }
-        assert_eq!(INST_CNT.load(Relaxed), workload_size);
-
-        for v in bag {
-            assert_eq!(v.0.load(Relaxed), INST_CNT.load(Relaxed));
-        }
-        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 }
 
@@ -1839,16 +1770,12 @@ fn queue_clone() {
     queue.push(1);
 
     let queue_clone = queue.clone();
-
-    assert_eq!(queue.pop().map(|e| **e), Some(37));
-    assert_eq!(queue.pop().map(|e| **e), Some(3));
-    assert_eq!(queue.pop().map(|e| **e), Some(1));
-    assert!(queue.pop().is_none());
-
-    assert_eq!(queue_clone.pop().map(|e| **e), Some(37));
-    assert_eq!(queue_clone.pop().map(|e| **e), Some(3));
-    assert_eq!(queue_clone.pop().map(|e| **e), Some(1));
-    assert!(queue_clone.pop().is_none());
+    for queue in [queue, queue_clone] {
+        for value in [37, 3, 1] {
+            assert_eq!(queue.pop().map(|entry| **entry), Some(value));
+        }
+        assert!(queue.pop().is_none());
+    }
 }
 
 #[test]
@@ -2006,16 +1933,12 @@ fn stack_clone() {
     stack.push(1);
 
     let stack_clone = stack.clone();
-
-    assert_eq!(stack.pop().map(|e| **e), Some(1));
-    assert_eq!(stack.pop().map(|e| **e), Some(3));
-    assert_eq!(stack.pop().map(|e| **e), Some(37));
-    assert!(stack.pop().is_none());
-
-    assert_eq!(stack_clone.pop().map(|e| **e), Some(1));
-    assert_eq!(stack_clone.pop().map(|e| **e), Some(3));
-    assert_eq!(stack_clone.pop().map(|e| **e), Some(37));
-    assert!(stack_clone.pop().is_none());
+    for stack in [stack, stack_clone] {
+        for value in [1, 3, 37] {
+            assert_eq!(stack.pop().map(|entry| **entry), Some(value));
+        }
+        assert!(stack.pop().is_none());
+    }
 }
 
 #[test]

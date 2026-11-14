@@ -5,6 +5,7 @@ use std::iter::FusedIterator;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 
 use super::linked_list::{LinkedEntry, LinkedList};
+use super::utils::ignore_panic;
 use super::{AtomicShared, Guard, Ptr, Shared, Tag};
 
 /// [`Queue`] is a lock-free concurrent first-in-first-out container.
@@ -540,15 +541,14 @@ impl<T> Drop for Queue<T> {
     #[inline]
     fn drop(&mut self) {
         if !self.oldest.is_null(Relaxed) {
-            let guard = Guard::new();
-            let mut iter = self.iter(&guard);
-            while let Some(entry) = iter.current.as_ref() {
-                entry.delete_self(Relaxed);
-                iter.next();
-            }
-        }
-        for _ in 0..4 {
-            Guard::new().accelerate();
+            ignore_panic(|| {
+                let guard = Guard::new();
+                let mut iter = self.iter(&guard);
+                while let Some(entry) = iter.current.as_ref() {
+                    entry.delete_self(Relaxed);
+                    iter.next();
+                }
+            });
         }
     }
 }

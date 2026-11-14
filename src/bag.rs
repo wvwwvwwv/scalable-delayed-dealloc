@@ -2,14 +2,14 @@
 
 use std::cell::UnsafeCell;
 use std::iter::FusedIterator;
+use std::marker::PhantomData;
 use std::mem::{MaybeUninit, needs_drop};
 use std::panic::UnwindSafe;
 use std::ptr::{self, drop_in_place};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
-use crate::Shared;
-
+use super::utils::{Defer, ignore_panic};
 use super::{Guard, LinkedEntry, LinkedList, Stack};
 
 /// [`Bag`] is a lock-free concurrent unordered instance container.
@@ -29,9 +29,10 @@ pub struct Bag<T, const ARRAY_LEN: usize = DEFAULT_ARRAY_LEN> {
 /// A mutable iterator over the entries in a [`Bag`].
 #[derive(Debug)]
 pub struct IterMut<'b, T, const ARRAY_LEN: usize = DEFAULT_ARRAY_LEN> {
-    bag: &'b mut Bag<T, ARRAY_LEN>,
+    bag: *mut Bag<T, ARRAY_LEN>,
     current_index: u32,
-    current_stack_entry: Option<&'b mut LinkedEntry<Storage<T, ARRAY_LEN>>>,
+    current_stack_entry: *const LinkedEntry<Storage<T, ARRAY_LEN>>,
+    _marker: PhantomData<&'b mut Bag<T, ARRAY_LEN>>,
 }
 
 /// An owning iterator over the entries in a [`Bag`].
@@ -215,36 +216,17 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
     /// ```
     #[inline]
     pub fn pop_all<B, F: FnMut(B, T) -> B>(&self, init: B, mut fold: F) -> B {
-        struct ExitGuard<T, const ARRAY_LEN: usize> {
-            stack: Stack<Storage<T, ARRAY_LEN>>,
-            current: Option<Shared<LinkedEntry<Storage<T, ARRAY_LEN>>>>,
-        }
-        impl<T, const ARRAY_LEN: usize> ExitGuard<T, ARRAY_LEN> {
-            #[inline]
-            fn pop(&mut self) -> Option<&Shared<LinkedEntry<Storage<T, ARRAY_LEN>>>> {
-                self.current = self.stack.pop();
-                self.current.as_ref()
-            }
-        }
-        impl<T, const ARRAY_LEN: usize> Drop for ExitGuard<T, ARRAY_LEN> {
-            #[inline]
-            fn drop(&mut self) {
-                if let Some(current) = self.current.take() {
-                    current.pop_all((), &mut |(), _| ());
-                }
-                while let Some(current) = self.stack.pop() {
-                    current.pop_all((), &mut |(), _| ());
-                }
-            }
-        }
-
         let mut acc = init;
-        let mut exit_guard = ExitGuard {
-            stack: self.stack.pop_all(),
-            current: None,
-        };
-        while let Some(storage) = exit_guard.pop() {
+        let mut exit_guard = Defer::new(self.stack.pop_all_internal(), |mut current| {
+            while let Some(storage) = current.take() {
+                current = storage.take_next();
+                storage.pop_all((), &mut |(), value| ignore_panic(|| drop(value)));
+            }
+        });
+        while let Some(storage) = exit_guard.val().as_ref() {
             acc = storage.pop_all(acc, &mut fold);
+            let next = storage.take_next();
+            *exit_guard.val() = next;
         }
         self.primary_storage.pop_all(acc, &mut fold)
     }
@@ -329,7 +311,8 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
         IterMut {
             bag: self,
             current_index: 0,
-            current_stack_entry: None,
+            current_stack_entry: ptr::null(),
+            _marker: PhantomData,
         }
     }
 }
@@ -345,13 +328,7 @@ impl<T, const ARRAY_LEN: usize> Drop for Bag<T, ARRAY_LEN> {
     #[inline]
     fn drop(&mut self) {
         if needs_drop::<T>() {
-            // It needs to drop all the stored instances in-place.
-            while let Some(v) = self.pop() {
-                drop(v);
-            }
-        }
-        for _ in 0..4 {
-            Guard::new().accelerate();
+            self.pop_all((), |(), value| ignore_panic(|| drop(value)));
         }
     }
 }
@@ -396,37 +373,38 @@ impl<'b, T, const ARRAY_LEN: usize> Iterator for IterMut<'b, T, ARRAY_LEN> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         while self.current_index != u32::MAX {
-            let current_storage = if let Some(linked) = self.current_stack_entry.as_mut() {
-                &mut **linked
-            } else {
-                &mut self.bag.primary_storage
+            let current_storage = unsafe {
+                if self.current_stack_entry.is_null() {
+                    ptr::addr_of!((*self.bag).primary_storage)
+                } else {
+                    ptr::from_ref(&**self.current_stack_entry)
+                }
             };
 
-            let instance_bitmap =
-                Storage::<T, ARRAY_LEN>::instance_bitmap(current_storage.metadata.load(Acquire));
+            let instance_bitmap = Storage::<T, ARRAY_LEN>::instance_bitmap(unsafe {
+                (*current_storage).metadata.load(Acquire)
+            });
             let first_occupied =
                 (instance_bitmap.wrapping_shr(self.current_index)).trailing_zeros();
             let next_occupied = self.current_index + first_occupied;
             self.current_index = next_occupied + 1;
             if (next_occupied as usize) < ARRAY_LEN {
                 return Some(unsafe {
-                    &mut *(*current_storage.storage.get())[next_occupied as usize].as_mut_ptr()
+                    &mut *(*(*current_storage).storage.get())[next_occupied as usize].as_mut_ptr()
                 });
             }
             self.current_index = u32::MAX;
 
-            if let Some(linked) = self.current_stack_entry.as_mut() {
+            if let Some(linked) = unsafe { self.current_stack_entry.as_ref() } {
                 let guard = Guard::new();
                 if let Some(next) = linked.next_ptr(Acquire, &guard).as_ref() {
-                    let entry_mut = ptr::from_ref(next).cast_mut();
-                    self.current_stack_entry = unsafe { entry_mut.as_mut() };
+                    self.current_stack_entry = ptr::from_ref(next);
                     self.current_index = 0;
                 }
             } else {
-                self.bag.stack.peek_with(|e| {
-                    if let Some(e) = e {
-                        let entry_mut = ptr::from_ref(e).cast_mut();
-                        self.current_stack_entry = unsafe { entry_mut.as_mut() };
+                unsafe { &(*self.bag).stack }.peek_with(|entry| {
+                    if let Some(entry) = entry {
+                        self.current_stack_entry = ptr::from_ref(entry);
                         self.current_index = 0;
                     }
                 });
@@ -435,6 +413,9 @@ impl<'b, T, const ARRAY_LEN: usize> Iterator for IterMut<'b, T, ARRAY_LEN> {
         None
     }
 }
+
+unsafe impl<T: Send + Sync, const ARRAY_LEN: usize> Send for IterMut<'_, T, ARRAY_LEN> {}
+unsafe impl<T: Send + Sync, const ARRAY_LEN: usize> Sync for IterMut<'_, T, ARRAY_LEN> {}
 
 impl<T, const ARRAY_LEN: usize> UnwindSafe for IterMut<'_, T, ARRAY_LEN> where T: UnwindSafe {}
 
@@ -606,32 +587,6 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
     /// Pops all the values and folds them.
     #[allow(clippy::cast_possible_truncation)]
     fn pop_all<B, F: FnMut(B, T) -> B>(&self, init: B, fold: &mut F) -> B {
-        struct ExitGuard<'s, T, const ARRAY_LEN: usize> {
-            storage: &'s Storage<T, ARRAY_LEN>,
-            selected: usize,
-            remaining: usize,
-        }
-        impl<T, const ARRAY_LEN: usize> Drop for ExitGuard<'_, T, ARRAY_LEN> {
-            #[inline]
-            fn drop(&mut self) {
-                // Remove consumed slots.
-                let consumed = self.selected & !self.remaining;
-                let bits_to_clear = self.selected | (consumed << ARRAY_LEN);
-                let mut metadata = self.storage.metadata.load(Relaxed);
-                loop {
-                    match self.storage.metadata.compare_exchange_weak(
-                        metadata,
-                        metadata & !bits_to_clear,
-                        Release,
-                        Relaxed,
-                    ) {
-                        Ok(_) => break,
-                        Err(actual) => metadata = actual,
-                    }
-                }
-            }
-        }
-
         let mut acc = init;
         let mut metadata = self.metadata.load(Relaxed);
         loop {
@@ -653,18 +608,30 @@ impl<T, const ARRAY_LEN: usize> Storage<T, ARRAY_LEN> {
                 .compare_exchange_weak(metadata, new_metadata, Acquire, Relaxed)
             {
                 Ok(_) => {
-                    let mut exit_guard = ExitGuard {
-                        storage: self,
-                        selected,
-                        remaining: selected,
-                    };
+                    let mut exit_guard = Defer::new(selected, |remaining| {
+                        // Release ownership and remove only the consumed instances.
+                        let consumed = selected & !remaining;
+                        let bits_to_clear = selected | (consumed << ARRAY_LEN);
+                        let mut metadata = self.metadata.load(Relaxed);
+                        loop {
+                            match self.metadata.compare_exchange_weak(
+                                metadata,
+                                metadata & !bits_to_clear,
+                                Release,
+                                Relaxed,
+                            ) {
+                                Ok(_) => break,
+                                Err(actual) => metadata = actual,
+                            }
+                        }
+                    });
 
                     // Now all the valid slots are locked for removal.
-                    while exit_guard.remaining != 0 {
-                        let index = exit_guard.remaining.trailing_zeros() as usize;
+                    while *exit_guard.val() != 0 {
+                        let index = exit_guard.val().trailing_zeros() as usize;
                         let val = unsafe { (*self.storage.get())[index].as_ptr().read() };
                         // Record the move before calling `fold`, which may panic.
-                        exit_guard.remaining &= !(1_usize << index);
+                        *exit_guard.val() &= !(1_usize << index);
                         acc = fold(acc, val);
                     }
                     return acc;
@@ -698,7 +665,9 @@ impl<T, const ARRAY_LEN: usize> Drop for Storage<T, ARRAY_LEN> {
                     break;
                 }
                 instance_bitmap &= !(1_u32 << index);
-                unsafe { drop_in_place((*self.storage.get())[index as usize].as_mut_ptr()) };
+                ignore_panic(|| unsafe {
+                    drop_in_place((*self.storage.get())[index as usize].as_mut_ptr());
+                });
             }
         }
     }

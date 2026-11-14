@@ -1,6 +1,6 @@
 use std::cell::UnsafeCell;
-use std::mem::{ManuallyDrop, forget, offset_of};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::mem::{forget, offset_of};
+use std::panic::catch_unwind;
 use std::ptr::{self, NonNull, null, null_mut, replace};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
@@ -13,10 +13,10 @@ use loom::sync::atomic::fence;
 
 use super::arena;
 use super::link::Link;
+use super::utils::{Defer, drop_panic_error, ignore_panic};
 use super::{Epoch, Tag};
 
-/// [`Collector`] is a garbage collector that reclaims retired memory chunks in the thread
-/// when they are globally unreachable.
+/// [`Collector`] reclaims retired memory chunks when they are globally unreachable.
 #[repr(align(128))]
 pub(super) struct Collector {
     /// The current state of the collector.
@@ -46,6 +46,8 @@ pub(super) struct CollectorRoot {
     collectors: AtomicPtr<Collector>,
     /// Private-state list head. Insertion is lock-free; removal uses the collector-chain lock.
     private_states: AtomicPtr<PrivateState>,
+    /// Fallback linked list of retired instances.
+    fallback: AtomicPtr<Link>,
 }
 
 /// Private retirement is thread-confined until accepted by multiple collectors or orphaned.
@@ -69,12 +71,6 @@ pub(super) struct PrivateState {
     link: Link,
 }
 
-/// [`Defer`] executes a closure when the scope exits.
-struct Defer<T, F: FnOnce(T)> {
-    /// Captured value and scope-exit callback.
-    drop_callback: ManuallyDrop<(T, F)>,
-}
-
 /// Garbage bag that temporarily stores memory chunks that are potentially accessible.
 struct GarbageBag {
     /// Pointer to the previous garbage queue.
@@ -95,7 +91,7 @@ impl Collector {
     /// Represents a quiescent state.
     const INACTIVE: u8 = Epoch::NUM_EPOCHS;
 
-    /// Represents a terminated or invalid thread state.
+    /// Represents a shutting-down collector, reclaimable only when also inactive.
     const INVALID: u8 = Epoch::NUM_EPOCHS << 1;
 
     /// Creates a new [`Collector`].
@@ -110,7 +106,7 @@ impl Collector {
             bag: GarbageBag::new(),
             next: AtomicPtr::new(null_mut()),
             link: Link::new_unique(|ptr: *mut Link| {
-                arena::release(Link::cast::<Self>(ptr, offset_of!(Self, link)));
+                arena::release_collector(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
         }
     }
@@ -220,22 +216,25 @@ impl Collector {
         unsafe {
             debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
             debug_assert_eq!(
-                (*this_ptr.as_ptr()).state.load(Relaxed),
+                (*this_ptr.as_ptr()).state.load(Relaxed) & !Self::INVALID,
                 u8::from((*this_ptr.as_ptr()).epoch)
             );
 
             if (*this_ptr.as_ptr()).num_readers == 1 {
+                if (*this_ptr.as_ptr()).state.load(Relaxed) & Self::INVALID != 0 {
+                    Self::finish_shutdown(this_ptr);
+                    return;
+                }
                 if (*this_ptr.as_ptr()).next_epoch_update == 0 {
                     Self::scan(this_ptr);
-                } else if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE
+                    return;
+                }
+                if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE
                     || Tag::into_tag(GLOBAL_ROOT.collectors.load(Relaxed)) == Tag::Second
                 {
                     (*this_ptr.as_ptr()).next_epoch_update -= 1;
                 }
                 (*this_ptr.as_ptr()).num_readers = 0;
-
-                // `Release` is needed to prevent any previous load operations in this thread from
-                // passing through.
                 (*this_ptr.as_ptr()).state.store(
                     u8::from((*this_ptr.as_ptr()).epoch) | Self::INACTIVE,
                     Release,
@@ -287,6 +286,18 @@ impl Collector {
         }
     }
 
+    /// Retires a link even when thread-local collector initialization unwinds.
+    #[inline]
+    pub(super) fn collect_or_fallback(ptr: *mut Link) {
+        match catch_unwind(Self::current) {
+            Ok(collector) => Self::collect(collector, ptr),
+            Err(err) => {
+                GLOBAL_ROOT.push_fallback(ptr);
+                drop_panic_error(err);
+            }
+        }
+    }
+
     /// Attempts reclamation of a link chain and returns the number of processed links.
     pub(super) fn dealloc(mut link: *mut Link) -> usize {
         let mut link_len = 0;
@@ -294,14 +305,10 @@ impl Collector {
             link_len += 1;
             unsafe {
                 let next_ptr = (*link).next_ptr(Relaxed);
-                if let Err(payload) = catch_unwind(|| {
-                    // Silently ignore any errors.
+                ignore_panic(|| {
                     let dealloc_fn = (*link).dealloc_fn();
                     dealloc_fn(link);
-                }) {
-                    // Payload destruction can also panic; never drop that second payload.
-                    let _ = catch_unwind(AssertUnwindSafe(|| drop(payload))).map_err(forget);
-                }
+                });
                 link = next_ptr;
             }
         }
@@ -310,12 +317,16 @@ impl Collector {
 
     /// Clears retired chunks for collector reuse, returning `false` if cleanup is interrupted.
     pub(super) fn clear<const COMPLETE_CLEANUP: bool>(this_ptr: *mut Self) -> bool {
-        if COMPLETE_CLEANUP && !GLOBAL_ROOT.head().is_null() {
-            // Complete cleanup failed due to a newly spawned thread.
-            return false;
+        if COMPLETE_CLEANUP {
+            let head = GLOBAL_ROOT.head();
+            if (!head.is_null() && head != this_ptr) || unsafe { (*this_ptr).num_readers != 1 } {
+                return false;
+            }
         }
 
         unsafe {
+            // Fallback links may be published concurrently by newly active threads.
+            // Only a normal scan may ingest them, so they receive full epoch aging.
             while !(*this_ptr).bag.is_empty() {
                 let garbage_queues = (*this_ptr).bag.pop_all();
 
@@ -332,14 +343,12 @@ impl Collector {
                 // prevents the compiler from optimizing memory access to `bag`.
                 std::sync::atomic::compiler_fence(Acquire);
 
-                if COMPLETE_CLEANUP && !GLOBAL_ROOT.head().is_null() {
-                    // A thread was spawned and the thread may hold a reference to a memory
-                    // chunk in this `Collector`.
-                    //
-                    // - `drop` spawned a thread that has a pointer to a newly created instance.
-                    // - The instance is pushed to this `Collector`.
-                    // - The spawned thread may read the instance.
-                    return false;
+                if COMPLETE_CLEANUP {
+                    let head = GLOBAL_ROOT.head();
+                    // Callbacks may have spawned readers or retained a new guard.
+                    if (!head.is_null() && head != this_ptr) || (*this_ptr).num_readers != 1 {
+                        return false;
+                    }
                 }
             }
         }
@@ -347,10 +356,45 @@ impl Collector {
         true
     }
 
+    /// Finishes shutdown when only the cleanup pin or the last guard remains.
+    #[cold]
+    #[inline(never)]
+    fn finish_shutdown(this_ptr: NonNull<Self>) {
+        unsafe {
+            debug_assert_eq!((*this_ptr.as_ptr()).num_readers, 1);
+            LOCAL_COLLECTOR.with(|local| *local.get() = this_ptr.as_ptr());
+            if CollectorAnchor::cleanup_chain(this_ptr.as_ptr())
+                && Self::clear::<true>(this_ptr.as_ptr())
+                && (*this_ptr.as_ptr()).num_readers == 1
+                && CollectorAnchor::detach_current(this_ptr.as_ptr())
+            {
+                LOCAL_COLLECTOR.with(|local| *local.get() = null_mut());
+                (*this_ptr.as_ptr()).num_readers = 0;
+                arena::release_collector(this_ptr.as_ptr());
+                if !GLOBAL_ROOT.private_states.load(Acquire).is_null()
+                    || !GLOBAL_ROOT.fallback.load(Acquire).is_null()
+                {
+                    mark_scan_enforced();
+                }
+                return;
+            }
+            (*this_ptr.as_ptr()).num_readers -= 1;
+            let inactive = if (*this_ptr.as_ptr()).num_readers == 0 {
+                Self::INACTIVE
+            } else {
+                0
+            };
+            let state = u8::from((*this_ptr.as_ptr()).epoch) | Self::INVALID | inactive;
+            LOCAL_COLLECTOR.with(|local| *local.get() = null_mut());
+            (*this_ptr.as_ptr()).state.store(state, Release);
+            mark_scan_enforced();
+        }
+    }
+
     /// Allocates a new [`Collector`] instance.
     #[inline]
     fn alloc() -> NonNull<Self> {
-        let ptr = arena::acquire();
+        let ptr = arena::acquire_collector();
         Self::push(ptr);
         unsafe { NonNull::new_unchecked(ptr) }
     }
@@ -395,10 +439,23 @@ impl Collector {
         }
     }
 
-    /// Scans the collector chain and updates the local retry state.
+    /// Scans the collector chain, updates retry state, and releases the ending reader.
+    #[cold]
     fn scan(this_ptr: NonNull<Self>) {
         unsafe {
             debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INVALID, 0);
+            debug_assert_eq!((*this_ptr.as_ptr()).num_readers, 1);
+            let _reader_guard = Defer::new(this_ptr, |collector| {
+                (*collector.as_ptr()).num_readers -= 1;
+                if (*collector.as_ptr()).num_readers == 0 {
+                    (*collector.as_ptr()).state.store(
+                        u8::from((*collector.as_ptr()).epoch) | Self::INACTIVE,
+                        Release,
+                    );
+                }
+            });
+
+            GLOBAL_ROOT.collect_pending(this_ptr);
 
             let mut retry_guard = Defer::new(true, |retry| {
                 if retry {
@@ -432,7 +489,7 @@ impl Collector {
                 // thread must reclaim memory on its behalf.
                 let state = (*current_ptr).state.load(Acquire);
                 let next_ptr = (*current_ptr).next.load(Acquire);
-                if (state & Self::INVALID) != 0 {
+                if (state & (Self::INVALID | Self::INACTIVE)) == (Self::INVALID | Self::INACTIVE) {
                     // Private retirement is owned by shared states, not terminated collectors.
                     let result = if prev_ptr.is_null() {
                         #[allow(deprecated)]
@@ -464,7 +521,7 @@ impl Collector {
                         current_ptr = next_ptr;
                         continue;
                     }
-                } else if (state & Self::INACTIVE) == 0 && state != known_epoch {
+                } else if (state & Self::INACTIVE) == 0 && (state & !Self::INVALID) != known_epoch {
                     // Not ready for an epoch update; retry at the normal cadence.
                     return;
                 }
@@ -544,6 +601,34 @@ impl Collector {
 }
 
 impl CollectorRoot {
+    /// Queues a link for a future scan.
+    #[inline]
+    fn push_fallback(&self, ptr: *mut Link) {
+        let mut current = self.fallback.load(Relaxed);
+        loop {
+            unsafe { (*ptr).set_next_ptr(current, Relaxed) };
+            match self
+                .fallback
+                .compare_exchange_weak(current, ptr, Release, Relaxed)
+            {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+        mark_scan_enforced();
+    }
+
+    /// Transfers pending links into the collector's retirement bag.
+    #[inline]
+    fn collect_pending(&self, collector: NonNull<Collector>) {
+        let mut current = self.fallback.swap(null_mut(), Acquire);
+        while !current.is_null() {
+            let next = unsafe { (*current).next_ptr(Relaxed) };
+            Collector::collect(collector, current);
+            current = next;
+        }
+    }
+
     /// Publishes an exclusively owned, initialized private state at the list head.
     #[inline]
     fn push_private(&self, ptr: *mut PrivateState) {
@@ -681,7 +766,7 @@ impl PrivateState {
             closed: AtomicBool::new(false),
             next: AtomicPtr::new(null_mut()),
             link: Link::new_unique(|ptr: *mut Link| {
-                arena::release_private(Link::cast::<Self>(ptr, offset_of!(Self, link)));
+                arena::release_private_state(Link::cast::<Self>(ptr, offset_of!(Self, link)));
             }),
         }
     }
@@ -718,15 +803,13 @@ impl PrivateState {
 
     /// Allocates and publishes a private state under the caller's live guard.
     pub(super) fn register(collector: NonNull<Collector>) -> *mut Self {
-        let ptr = arena::acquire_private();
-        let cleanup = Defer::new(ptr, arena::release_private);
+        let ptr = arena::acquire_private_state();
+        let cleanup = Defer::new(ptr, arena::release_private_state);
         let state = unsafe { &*ptr };
         // The mutex may allocate native storage lazily on some platforms.
         {
             let _queues = state.queues.lock().unwrap();
         }
-        // The anchor is inaccessible during its destructor. Cleanup callbacks may register
-        // states after the collector is detached, so those states must never claim ownership.
         let owner = COLLECTOR_ANCHOR
             .try_with(|_| collector.as_ptr())
             .unwrap_or(null_mut());
@@ -761,20 +844,23 @@ impl PrivateState {
         }
     }
 
-    /// Drains and marks an exclusively owned state closed while the caller holds a live guard.
-    pub(super) fn close(&self) {
-        // Acquiring this mutex may wait for scanner-owned callbacks to finish.
-        let mut queues = self.queues.lock().unwrap();
-        let garbage = self
-            .garbage_bags
-            .each_ref()
-            .map(|bucket| bucket.swap(null_mut(), Acquire));
-        for head in garbage.into_iter().rev() {
-            Collector::dealloc(head);
+    /// Drains and marks an exclusively owned state closed without requiring a live guard.
+    pub(super) fn close(state: *mut Self) {
+        {
+            let state = unsafe { &*state };
+            // It may wait for `advance` to finish.
+            let mut queues = state.queues.lock().unwrap();
+            let garbage = state
+                .garbage_bags
+                .each_ref()
+                .map(|bucket| bucket.swap(null_mut(), Acquire));
+            for head in garbage.into_iter().rev() {
+                Collector::dealloc(head);
+            }
+            Self::drain_queues(&mut queues);
+            state.has_queued.store(false, Release);
         }
-        Self::drain_queues(&mut queues);
-        self.has_queued.store(false, Release);
-        self.closed.store(true, Release);
+        unsafe { (*state).closed.store(true, Release) };
     }
 
     /// Drains separate ready chains while holding the queue mutex throughout callbacks.
@@ -810,31 +896,6 @@ impl PrivateState {
 
 unsafe impl Send for PrivateState {}
 unsafe impl Sync for PrivateState {}
-
-impl<T, F: FnOnce(T)> Defer<T, F> {
-    /// Creates a new [`Defer`] with the specified captured variables.
-    #[inline]
-    pub(crate) const fn new(captured: T, drop_callback: F) -> Self {
-        Self {
-            drop_callback: ManuallyDrop::new((captured, drop_callback)),
-        }
-    }
-
-    /// Gets a mutable reference to the captured value.
-    #[inline]
-    pub(crate) fn val(&mut self) -> &mut T {
-        &mut self.drop_callback.0
-    }
-}
-
-impl<T, F: FnOnce(T)> Drop for Defer<T, F> {
-    /// Invokes the scope-exit callback with its captured value.
-    #[inline]
-    fn drop(&mut self) {
-        let (c, f) = unsafe { ManuallyDrop::take(&mut self.drop_callback) };
-        f(c);
-    }
-}
 
 impl GarbageBag {
     /// Creates a new [`GarbageBag`].
@@ -895,57 +956,82 @@ impl CollectorAnchor {
         Collector::alloc()
     }
 
-    /// Detaches an invalid collector chain, returning `false` on contention or a live collector.
+    /// Removes other quiescent shutdown collectors while keeping the current collector linked.
     fn cleanup_chain(this_ptr: *mut Collector) -> bool {
-        let lock_result = Collector::lock_chain();
-        let Ok(collector_head) = lock_result else {
+        let Ok(head_ptr) = Collector::lock_chain() else {
             return false;
         };
         let guard = Defer::new((), |()| Collector::unlock_chain());
-
         unsafe {
-            let mut current_ptr = collector_head;
+            let mut current_ptr = head_ptr;
+            let mut found = false;
             while !current_ptr.is_null() {
-                if current_ptr != this_ptr
-                    && ((*current_ptr).state.load(Acquire) & Collector::INVALID) == 0
+                if current_ptr == this_ptr {
+                    found = true;
+                } else if ((*current_ptr).state.load(Acquire)
+                    & (Collector::INVALID | Collector::INACTIVE))
+                    != (Collector::INVALID | Collector::INACTIVE)
                 {
                     return false;
                 }
                 current_ptr = (*current_ptr).next.load(Acquire);
             }
-
-            // Shared private states do not belong to this chain.
+            if !found {
+                return false;
+            }
+            let next_ptr = (*this_ptr).next.load(Acquire);
             #[allow(deprecated)]
-            let result = GLOBAL_ROOT.collectors.fetch_update(Release, Relaxed, |p| {
-                if Tag::unset_tag(p) == collector_head {
-                    let tag = Tag::into_tag(p);
-                    debug_assert!(tag == Tag::First || tag == Tag::Both);
-                    Some(Tag::update_tag(null::<Collector>(), tag).cast_mut())
+            let result = GLOBAL_ROOT
+                .collectors
+                .fetch_update(Release, Relaxed, |head| {
+                    if Tag::unset_tag(head) == head_ptr {
+                        Some(Tag::update_tag(this_ptr, Tag::into_tag(head)).cast_mut())
+                    } else {
+                        None
+                    }
+                });
+            if result.is_err() {
+                return false;
+            }
+            (*this_ptr).next.store(null_mut(), Release);
+            GLOBAL_ROOT.scan_private(NonNull::new_unchecked(this_ptr), None);
+            drop(guard);
+            current_ptr = head_ptr;
+            while !current_ptr.is_null() {
+                let next_ptr = if current_ptr == this_ptr {
+                    next_ptr
+                } else {
+                    (*current_ptr).next.load(Acquire)
+                };
+                if current_ptr != this_ptr {
+                    arena::release_collector(current_ptr);
+                }
+                current_ptr = next_ptr;
+            }
+            true
+        }
+    }
+
+    /// Detaches the current collector if it is the only linked [`Collector`].
+    fn detach_current(this_ptr: *mut Collector) -> bool {
+        let Ok(head) = Collector::lock_chain() else {
+            return false;
+        };
+        let _guard = Defer::new((), |()| Collector::unlock_chain());
+        if head != this_ptr || unsafe { !(*this_ptr).next.load(Acquire).is_null() } {
+            return false;
+        }
+        #[allow(deprecated)]
+        GLOBAL_ROOT
+            .collectors
+            .fetch_update(Release, Relaxed, |head| {
+                if Tag::unset_tag(head) == this_ptr {
+                    Some(Tag::update_tag(null::<Collector>(), Tag::into_tag(head)).cast_mut())
                 } else {
                     None
                 }
-            });
-
-            if result.is_ok() {
-                GLOBAL_ROOT.scan_private(NonNull::new_unchecked(this_ptr), None);
-                // Detached collectors are exclusively owned. Release the chain lock
-                // before callbacks, which may create or close more private states.
-                drop(guard);
-                let mut current_ptr = collector_head;
-                while !current_ptr.is_null() {
-                    let next_ptr = (*current_ptr).next.load(Acquire);
-                    if current_ptr != this_ptr {
-                        // Do not release the current `Collector` as it may collect more memory
-                        // chunks.
-                        arena::release(current_ptr);
-                    }
-                    current_ptr = next_ptr;
-                }
-                true
-            } else {
-                false
-            }
-        }
+            })
+            .is_ok()
     }
 }
 
@@ -956,16 +1042,18 @@ impl Drop for CollectorAnchor {
         unsafe {
             LOCAL_COLLECTOR.with(|local_collector| {
                 let local_ptr = local_collector.get();
-                if (*local_ptr).is_null() {
+                let Some(this_ptr) = NonNull::new(*local_ptr) else {
                     return;
-                }
+                };
 
-                // Pin the epoch while this collector is still linked.
-                let epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
-                (**local_ptr).epoch = epoch;
-                (**local_ptr).num_readers = 1;
-                (**local_ptr).state.store(epoch.into(), Relaxed);
-                std::sync::atomic::fence(SeqCst);
+                let has_guards = (*this_ptr.as_ptr()).num_readers != 0;
+                if !has_guards {
+                    let epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
+                    (*this_ptr.as_ptr()).epoch = epoch;
+                    (*this_ptr.as_ptr()).num_readers = 1;
+                    (*this_ptr.as_ptr()).state.store(epoch.into(), Relaxed);
+                    std::sync::atomic::fence(SeqCst);
+                }
 
                 let mut current = GLOBAL_ROOT.private_states.load(Acquire);
                 while !current.is_null() {
@@ -976,24 +1064,15 @@ impl Drop for CollectorAnchor {
                     current = state.next.load(Acquire);
                 }
 
-                if Self::cleanup_chain(*local_ptr) {
-                    if Collector::clear::<true>(*local_ptr) {
-                        if !GLOBAL_ROOT.private_states.load(Acquire).is_null() {
-                            mark_scan_enforced();
-                        }
-                        let this_ptr = *local_ptr;
-                        (*this_ptr).num_readers = 0;
-                        *local_ptr = null_mut();
-                        arena::release(this_ptr);
-                        return;
-                    }
-                    Collector::push(*local_ptr);
-                }
-
-                (**local_ptr).num_readers = 0;
-                (**local_ptr).state.fetch_or(Collector::INVALID, Release);
+                (*this_ptr.as_ptr())
+                    .state
+                    .fetch_or(Collector::INVALID, Release);
                 *local_ptr = null_mut();
-                mark_scan_enforced();
+                if has_guards {
+                    mark_scan_enforced();
+                } else {
+                    Collector::finish_shutdown(this_ptr);
+                }
             });
         }
     }
@@ -1024,11 +1103,22 @@ static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
     epoch: AtomicU8::new(0),
     collectors: AtomicPtr::new(null_mut()),
     private_states: AtomicPtr::new(null_mut()),
+    fallback: AtomicPtr::new(null_mut()),
 };
 
 #[cfg(all(test, not(feature = "loom")))]
 mod tests {
+    use std::cell::RefCell;
+    use std::panic::panic_any;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::link::DeferredClosure;
+    use crate::{AtomicOwned, AtomicShared, Bag, Guard, Owned, Queue, Shared, Stack};
 
     fn retired_count(this_ptr: NonNull<Collector>) -> usize {
         let mut count = 0;
@@ -1042,22 +1132,222 @@ mod tests {
     }
 
     #[test]
-    fn private_queue_survives_panicking_payload_drop() {
+    fn fallback() {
+        let root = Arc::new(CollectorRoot::default());
+        let completed = Arc::new(AtomicUsize::new(0));
+        let finished = AtomicUsize::new(0);
+        let count = completed.clone();
+        root.push_fallback(DeferredClosure::alloc(move || {
+            count.fetch_add(1, Relaxed);
+        }));
+        let mut collector = Collector::new();
+        for _ in 0..4 {
+            Collector::dealloc(collector.bag.rotate().0);
+        }
+        assert_eq!(completed.load(Relaxed), 0);
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                let root = root.clone();
+                let completed = completed.clone();
+                let finished = &finished;
+                scope.spawn(move || {
+                    for _ in 0..16 {
+                        let completed = completed.clone();
+                        root.push_fallback(DeferredClosure::alloc(move || {
+                            completed.fetch_add(1, Relaxed);
+                        }));
+                    }
+                    finished.fetch_add(1, Release);
+                });
+            }
+            while finished.load(Acquire) != 4 {
+                root.collect_pending(NonNull::from(&mut collector));
+                thread::yield_now();
+            }
+        });
+        root.collect_pending(NonNull::from(&mut collector));
+        assert!(root.fallback.load(Acquire).is_null());
+        for _ in 0..2 {
+            Collector::dealloc(collector.bag.rotate().0);
+            assert_eq!(completed.load(Relaxed), 0);
+        }
+        Collector::dealloc(collector.bag.rotate().0);
+        assert_eq!(completed.load(Relaxed), 65);
+    }
+
+    #[test]
+    fn shutdown_preserve_fallback() {
+        let completed = Arc::new(AtomicUsize::new(0));
+        let count = completed.clone();
+        let guard = Guard::new();
+        GLOBAL_ROOT.push_fallback(DeferredClosure::alloc(move || {
+            count.fetch_add(1, Relaxed);
+        }));
+
+        Collector::clear::<true>(guard.collector_ptr().as_ptr());
+        assert_eq!(completed.load(Relaxed), 0);
+        drop(guard);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while completed.load(Relaxed) != 1 {
+            assert!(Instant::now() < deadline);
+            Guard::new().accelerate();
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn fallback_retire_after_shutdown() {
+        struct Count(Arc<AtomicUsize>);
+        impl Drop for Count {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+        struct Late {
+            _owned: Owned<Count>,
+            _shared: Shared<Count>,
+            _atomic_owned: AtomicOwned<Count>,
+            _atomic_shared: AtomicShared<Count>,
+            _stack: Stack<Count>,
+            _queue: Queue<Count>,
+            _bag: Bag<Count, 1>,
+        }
+        impl Drop for Late {
+            fn drop(&mut self) {
+                assert!(COLLECTOR_ANCHOR.try_with(|_| ()).is_err());
+            }
+        }
+        thread_local! {
+            static LATE: RefCell<Option<Late>> = const { RefCell::new(None) };
+        }
+        let completed = Arc::new(AtomicUsize::new(0));
+        let worker_count = completed.clone();
+        let guard = Guard::new();
+        thread::spawn(move || {
+            LATE.with(|late| {
+                let stack = Stack::new();
+                let queue = Queue::new();
+                let bag = Bag::new();
+                for _ in 0..2 {
+                    stack.push(Count(worker_count.clone()));
+                    queue.push(Count(worker_count.clone()));
+                    bag.push(Count(worker_count.clone()));
+                }
+                *late.borrow_mut() = Some(Late {
+                    _owned: Owned::new(Count(worker_count.clone())),
+                    _shared: Shared::new(Count(worker_count.clone())),
+                    _atomic_owned: AtomicOwned::new(Count(worker_count.clone())),
+                    _atomic_shared: AtomicShared::new(Count(worker_count)),
+                    _stack: stack,
+                    _queue: queue,
+                    _bag: bag,
+                });
+            });
+            drop(Guard::new());
+        })
+        .join()
+        .unwrap();
+        for _ in 0..8 {
+            Guard::new().accelerate();
+        }
+        assert_eq!(completed.load(Relaxed), 2);
+        drop(guard);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while completed.load(Relaxed) != 10 {
+            assert!(Instant::now() < deadline);
+            Guard::new().accelerate();
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn guard_survive_shutdown() {
+        struct Late {
+            guards: Vec<Guard>,
+            ready: Sender<()>,
+            resume: Receiver<()>,
+        }
+        impl Drop for Late {
+            fn drop(&mut self) {
+                assert!(COLLECTOR_ANCHOR.try_with(|_| ()).is_err());
+                let collector = self.guards[0].collector_ptr();
+                unsafe {
+                    assert_eq!((*collector.as_ptr()).num_readers, 2);
+                    assert_eq!(
+                        (*collector.as_ptr()).state.load(Relaxed),
+                        u8::from((*collector.as_ptr()).epoch) | Collector::INVALID
+                    );
+                }
+                drop(self.guards.pop());
+                self.guards[0].accelerate();
+                self.ready.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert!(self.guards[0].has_garbage());
+                drop(self.guards.pop());
+            }
+        }
+        thread_local! {
+            static LATE_GUARDS: RefCell<Option<Late>> = const { RefCell::new(None) };
+        }
+        let completed = Arc::new(AtomicUsize::new(0));
+        let count = completed.clone();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            LATE_GUARDS.with(|late| {
+                let guards = vec![Guard::new(), Guard::new()];
+                guards[0].defer_execute(move || {
+                    count.fetch_add(1, Relaxed);
+                });
+                *late.borrow_mut() = Some(Late {
+                    guards,
+                    ready: ready_tx,
+                    resume: resume_rx,
+                });
+            });
+        });
+        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let count = completed.clone();
+        thread::spawn(move || {
+            Guard::new().defer_execute(move || {
+                count.fetch_add(1, Relaxed);
+            });
+        })
+        .join()
+        .unwrap();
+        assert_eq!(completed.load(Relaxed), 0);
+        for _ in 0..8 {
+            Guard::new().accelerate();
+        }
+        assert_eq!(completed.load(Relaxed), 0);
+        resume_tx.send(()).unwrap();
+        worker.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while completed.load(Relaxed) != 2 {
+            assert!(Instant::now() < deadline);
+            Guard::new().accelerate();
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn private_survive_nested_panic() {
         struct PanicOnDrop;
         impl Drop for PanicOnDrop {
             fn drop(&mut self) {
-                std::panic::panic_any(PanicOnDrop);
+                panic_any(PanicOnDrop);
             }
         }
 
         let callbacks: [fn(*mut Link); 2] = [
             |_| panic!("retired instance destructor"),
-            |_| std::panic::panic_any(PanicOnDrop),
+            |_| panic_any(PanicOnDrop),
         ];
         for callback in callbacks {
-            let completed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let completed = Arc::new(AtomicUsize::new(0));
             let tail_completed = completed.clone();
-            let tail = crate::link::DeferredClosure::alloc(move || {
+            let tail = DeferredClosure::alloc(move || {
                 tail_completed.fetch_add(1, Relaxed);
             });
             let mut state = PrivateState::new();
@@ -1065,48 +1355,18 @@ mod tests {
             let link = Link::new_unique(callback);
             let link_ptr = ptr::from_ref(&link).cast_mut();
             state.push(link_ptr, link_ptr, Epoch::from_u8(0));
-            state.close();
-            // Reclamation must continue past the panic and leave the mutex usable.
+            PrivateState::close(ptr::from_ref(&state).cast_mut());
             assert_eq!(completed.load(Relaxed), 1);
             assert!(state.closed.load(Acquire));
             assert!(!state.queues.is_poisoned());
             state.reset(0);
-            state.close();
+            PrivateState::close(ptr::from_ref(&state).cast_mut());
             assert!(!state.queues.is_poisoned());
         }
     }
 
     #[test]
-    fn private_close_leaves_retirement_to_scan() {
-        let root = CollectorRoot::default();
-        root.collectors.store(
-            Tag::update_tag(null::<Collector>(), Tag::First).cast_mut(),
-            Relaxed,
-        );
-        let mut collector = Collector::new();
-        let this_ptr = NonNull::from(&mut collector);
-        let state = PrivateState::new();
-        let state_ptr = ptr::from_ref(&state).cast_mut();
-        root.push_private(state_ptr);
-        state.close();
-        assert!(state.closed.load(Acquire));
-        assert_eq!(root.private_states.load(Acquire), state_ptr);
-        assert_eq!(retired_count(this_ptr), 0);
-        assert_eq!(
-            root.scan_private(this_ptr, None),
-            (null_mut(), null_mut(), false)
-        );
-        assert!(root.private_states.load(Acquire).is_null());
-        assert_eq!(retired_count(this_ptr), 1);
-        assert_eq!(
-            root.scan_private(this_ptr, None),
-            (null_mut(), null_mut(), false)
-        );
-        assert_eq!(retired_count(this_ptr), 0);
-    }
-
-    #[test]
-    fn private_chain_unlinks_closed_nodes() {
+    fn private_close_and_scan() {
         let root = CollectorRoot::default();
         root.collectors.store(
             Tag::update_tag(null::<Collector>(), Tag::First).cast_mut(),
@@ -1122,8 +1382,11 @@ mod tests {
             root.push_private(pointer);
         }
         for index in [0, 2, 4] {
-            states[index].closed.store(true, Release);
+            PrivateState::close(pointers[index]);
+            assert!(states[index].closed.load(Acquire));
         }
+        assert_eq!(root.private_states.load(Acquire), pointers[4]);
+        assert_eq!(retired_count(this_ptr), 0);
         assert_eq!(
             root.scan_private(this_ptr, Some(Epoch::from_u8(1))),
             (null_mut(), null_mut(), false)
@@ -1135,13 +1398,13 @@ mod tests {
         assert_eq!(states[2].next.load(Acquire), pointers[1]);
         assert_eq!(retired_count(this_ptr), 3);
 
-        states[3].closed.store(true, Release);
+        PrivateState::close(pointers[3]);
         assert_eq!(
             root.scan_private(this_ptr, None),
             (null_mut(), null_mut(), false)
         );
         assert_eq!(root.private_states.load(Acquire), pointers[1]);
-        states[1].closed.store(true, Release);
+        PrivateState::close(pointers[1]);
         assert_eq!(
             root.scan_private(this_ptr, None),
             (null_mut(), null_mut(), false)

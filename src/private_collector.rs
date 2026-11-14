@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use super::collector::{Collector, PrivateState};
 use super::link::Link;
 use super::ref_counted::RefCounted;
+use super::utils::drop_panic_error;
 use super::{Guard, Owned, Shared};
 
 /// Private garbage collector to limit the lifetime of allocated memory chunks.
@@ -15,8 +16,7 @@ use super::{Guard, Owned, Shared};
 /// all remaining memory chunks that it has collected without checking for active
 /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointers to those chunks.
 /// Queued instances become eligible for periodic reclamation after three global epoch
-/// advances from their retirement epoch; contention may delay reclamation further. Retirement state
-/// is shared across threads and allocated lazily; subsequent publication uses lock-free insertion.
+/// advances from their retirement epoch; contention may delay reclamation further.
 ///
 /// # Recursive reclamation
 ///
@@ -145,7 +145,7 @@ impl PrivateCollector {
         } else {
             self.export_then_splice(ptr)
         };
-        if catch_unwind(|| {
+        if let Err(payload) = catch_unwind(|| {
             let mut state = self.state.load(Acquire);
             if state.is_null() {
                 let candidate = PrivateState::register(guard.collector_ptr());
@@ -155,10 +155,7 @@ impl PrivateCollector {
                 {
                     Ok(_) => state = candidate,
                     Err(actual) => {
-                        // A concurrent first retirement won publication. The private-state
-                        // chain may already expose our candidate, so close it and let a
-                        // scanner retire it instead of returning its slot immediately.
-                        unsafe { (*candidate).close() };
+                        PrivateState::close(candidate);
                         state = actual;
                     }
                 }
@@ -170,10 +167,9 @@ impl PrivateCollector {
                 (*state).push(head, tail, guard.epoch());
             }
             guard.set_has_garbage();
-        })
-        .is_err()
-        {
+        }) {
             self.fallback(head, tail);
+            drop_panic_error(payload);
         }
     }
 
@@ -237,10 +233,7 @@ impl Drop for PrivateCollector {
     fn drop(&mut self) {
         let state = self.state.swap(null_mut(), Acquire);
         if !state.is_null() {
-            let _guard = Guard::new();
-            // This collector exclusively owns close. Existing scanners are protected
-            // until epoch reclamation invokes the arena-release callback.
-            unsafe { (*state).close() };
+            PrivateState::close(state);
         }
         let link = self.backup_garbage_bag.swap(null_mut(), Acquire);
         Collector::dealloc(link);

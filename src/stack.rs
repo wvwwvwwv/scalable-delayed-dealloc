@@ -5,6 +5,7 @@ use std::iter::FusedIterator;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 
 use super::linked_list::{LinkedEntry, LinkedList};
+use super::utils::ignore_panic;
 use super::{AtomicShared, Guard, Ptr, Shared, Tag};
 
 /// [`Stack`] is a lock-free concurrent last-in-first-out container.
@@ -252,9 +253,10 @@ impl<T> Stack<T> {
     #[inline]
     #[must_use]
     pub fn pop_all(&self) -> Self {
-        let head = self.newest.swap((None, Tag::None), AcqRel).0;
         Self {
-            newest: head.map_or_else(AtomicShared::default, AtomicShared::from),
+            newest: self
+                .pop_all_internal()
+                .map_or_else(AtomicShared::default, AtomicShared::from),
         }
     }
 
@@ -405,6 +407,12 @@ impl<T> Stack<T> {
         }
     }
 
+    /// Detaches the entire entry chain without creating a guard.
+    #[inline]
+    pub(super) fn pop_all_internal(&self) -> Option<Shared<LinkedEntry<T>>> {
+        self.newest.swap((None, Tag::None), AcqRel).0
+    }
+
     /// Pushes an entry into the [`Stack`].
     fn push_if_internal<F: FnMut(Option<&LinkedEntry<T>>) -> bool>(
         &self,
@@ -523,15 +531,14 @@ impl<T> Drop for Stack<T> {
     #[inline]
     fn drop(&mut self) {
         if !self.newest.is_null(Relaxed) {
-            let guard = Guard::new();
-            let mut iter = self.iter(&guard);
-            while let Some(entry) = iter.current.as_ref() {
-                entry.delete_self(Relaxed);
-                iter.next();
-            }
-        }
-        for _ in 0..4 {
-            Guard::new().accelerate();
+            ignore_panic(|| {
+                let guard = Guard::new();
+                let mut iter = self.iter(&guard);
+                while let Some(entry) = iter.current.as_ref() {
+                    entry.delete_self(Relaxed);
+                    iter.next();
+                }
+            });
         }
     }
 }
