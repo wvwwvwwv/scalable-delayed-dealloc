@@ -429,12 +429,12 @@ impl Collector {
     #[inline]
     fn rotate_bags(this_ptr: NonNull<Self>) {
         unsafe {
+            // Only a completed scan decides whether this collector can go idle: preserve the
+            // countdown.
             let (link, _) = (*this_ptr.as_ptr()).bag.rotate();
-
-            // An empty local bag says nothing about a newly scheduled private scan.
-            // A completed scan decides whether we can go idle. Set the cadence before
-            // callbacks so their retirement and acceleration requests are preserved.
-            (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
+            (*this_ptr.as_ptr()).next_epoch_update = (*this_ptr.as_ptr())
+                .next_epoch_update
+                .min(Self::CADENCE - 1);
             Self::dealloc(link);
         }
     }
@@ -1129,6 +1129,19 @@ mod tests {
             }
         }
         count
+    }
+
+    #[test]
+    fn rotate_bags_preserves_scan_countdown() {
+        let mut collector = Collector::new();
+        for countdown in [0, 1, Collector::CADENCE - 1, Collector::CADENCE] {
+            collector.next_epoch_update = countdown;
+            Collector::rotate_bags(NonNull::from(&mut collector));
+            assert_eq!(
+                collector.next_epoch_update,
+                countdown.min(Collector::CADENCE - 1)
+            );
+        }
     }
 
     #[test]
