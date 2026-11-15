@@ -1,4 +1,4 @@
-use std::mem::forget;
+use std::mem::{align_of, forget};
 use std::panic::catch_unwind;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicPtr;
@@ -17,6 +17,9 @@ use super::{Guard, Owned, Shared};
 /// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointers to those chunks.
 /// Queued instances become eligible for periodic reclamation after three global epoch
 /// advances from their retirement epoch; contention may delay reclamation further.
+/// Periodic reclamation requires that each thread that first pushes into an empty epoch bucket
+/// continues creating and dropping guards, or shuts down. Guards on other threads alone need not
+/// drive reclamation while that first pushing thread remains alive but idle.
 ///
 /// # Recursive reclamation
 ///
@@ -40,8 +43,8 @@ use super::{Guard, Owned, Shared};
 /// See [`collect_owned`](Self::collect_owned) and [`collect_shared`](Self::collect_shared).
 #[derive(Debug)]
 pub struct PrivateCollector {
-    /// Lazily acquired arena state, closed on drop and retired by a scanner.
-    state: AtomicPtr<PrivateState>,
+    /// Lazily acquired arena states, closed on drop and retired by a scanner.
+    states: [AtomicPtr<PrivateState>; 4],
     /// Backup garbage bag used if retirement-state initialization unwinds.
     backup_garbage_bag: AtomicPtr<Link>,
 }
@@ -60,7 +63,7 @@ impl PrivateCollector {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: AtomicPtr::new(null_mut()),
+            states: [const { AtomicPtr::new(null_mut()) }; 4],
             backup_garbage_bag: AtomicPtr::new(null_mut()),
         }
     }
@@ -146,13 +149,13 @@ impl PrivateCollector {
             self.export_then_splice(ptr)
         };
         if let Err(payload) = catch_unwind(|| {
-            let mut state = self.state.load(Acquire);
+            // Ignore alignment bits and mix higher bits for a stable per-thread shard.
+            let address = guard.collector_ptr().as_ptr().addr() / align_of::<Collector>();
+            let slot = &self.states[(address ^ (address >> 4)) & 3];
+            let mut state = slot.load(Acquire);
             if state.is_null() {
                 let candidate = PrivateState::register(guard.collector_ptr());
-                match self
-                    .state
-                    .compare_exchange(null_mut(), candidate, Release, Acquire)
-                {
+                match slot.compare_exchange(null_mut(), candidate, Release, Acquire) {
                     Ok(_) => state = candidate,
                     Err(actual) => {
                         PrivateState::close(candidate);
@@ -164,9 +167,11 @@ impl PrivateCollector {
             // guard also protects any registered state encountered during initialization.
             unsafe {
                 (*state).register_collector(guard.collector_ptr());
-                (*state).push(head, tail, guard.epoch());
+                if (*state).push(head, tail, guard.epoch()) {
+                    // The first pusher drives scanning until this bucket is reclaimed.
+                    guard.set_has_garbage();
+                }
             }
-            guard.set_has_garbage();
         }) {
             self.fallback(head, tail);
             drop_panic_error(payload);
@@ -231,9 +236,11 @@ impl Default for PrivateCollector {
 impl Drop for PrivateCollector {
     #[inline]
     fn drop(&mut self) {
-        let state = self.state.swap(null_mut(), Acquire);
-        if !state.is_null() {
-            PrivateState::close(state);
+        for slot in &self.states {
+            let state = slot.swap(null_mut(), Acquire);
+            if !state.is_null() {
+                PrivateState::close(state);
+            }
         }
         let link = self.backup_garbage_bag.swap(null_mut(), Acquire);
         Collector::dealloc(link);

@@ -829,8 +829,10 @@ impl PrivateState {
     }
 
     /// Publishes a retired chain without locking, relying on a live guard to prevent bucket reuse.
+    ///
+    /// Returns whether this push changed an empty epoch bucket to a nonempty one.
     #[inline]
-    pub(super) fn push(&self, head: *mut Link, tail: *mut Link, epoch: Epoch) {
+    pub(super) fn push(&self, head: *mut Link, tail: *mut Link, epoch: Epoch) -> bool {
         let bucket = &self.garbage_bags[usize::from(u8::from(epoch)) % 4];
         let mut current = bucket.load(Relaxed);
         loop {
@@ -838,7 +840,7 @@ impl PrivateState {
                 (*tail).set_next_ptr(current, Relaxed);
             }
             match bucket.compare_exchange_weak(current, head, Release, Relaxed) {
-                Ok(_) => return,
+                Ok(_) => return current.is_null(),
                 Err(actual) => current = actual,
             }
         }
@@ -1342,6 +1344,46 @@ mod tests {
             Guard::new().accelerate();
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn private_push_notifies_only_for_empty_bucket() {
+        let state = PrivateState::new();
+        let notifications = AtomicUsize::new(0);
+        let completed = Arc::new(AtomicUsize::new(0));
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                let state = &state;
+                let notifications = &notifications;
+                let completed = completed.clone();
+                scope.spawn(move || {
+                    let link = DeferredClosure::alloc(move || {
+                        completed.fetch_add(1, Relaxed);
+                    });
+                    if state.push(link, link, Epoch::from_u8(0)) {
+                        notifications.fetch_add(1, Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(notifications.load(Relaxed), 1);
+        state.advance(Epoch::from_u8(3));
+        {
+            let mut queues = state.queues.lock().unwrap();
+            PrivateState::drain_queues(&mut queues);
+            state.has_queued.store(false, Relaxed);
+        }
+        assert_eq!(completed.load(Relaxed), 8);
+
+        // A drained bucket must notify again when it is reused.
+        let link = DeferredClosure::alloc(|| {});
+        assert!(state.push(link, link, Epoch::from_u8(0)));
+        // Other epoch buckets notify independently.
+        let link = DeferredClosure::alloc(|| {});
+        assert!(state.push(link, link, Epoch::from_u8(1)));
+        let link = DeferredClosure::alloc(|| {});
+        assert!(!state.push(link, link, Epoch::from_u8(1)));
+        PrivateState::close(ptr::from_ref(&state).cast_mut());
     }
 
     #[test]

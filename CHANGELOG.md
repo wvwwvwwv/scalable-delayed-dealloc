@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.10.3
+
+* Fix scalability issues in `PrivateCollector`.
+
 ## 4.10.2
 
 * Fix potential epoch starvation issues.

@@ -1,8 +1,8 @@
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, mpsc};
 use std::time::Duration;
 use std::{thread, time::Instant};
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use sdd::{Guard, Owned, PrivateCollector, Shared};
 
 fn guard_accelerate(c: &mut Criterion) {
@@ -98,6 +98,57 @@ fn private_collector_push(c: &mut Criterion) {
     });
 }
 
+fn private_collector_parallel_retire(c: &mut Criterion) {
+    let mut workers = Vec::new();
+    let mut senders = Vec::new();
+    for _ in 0..12 {
+        let (sender, receiver) = mpsc::channel::<(u64, Arc<PrivateCollector>, Arc<Barrier>)>();
+        senders.push(sender);
+        workers.push(thread::spawn(move || {
+            while let Ok((n, collector, barrier)) = receiver.recv() {
+                barrier.wait();
+                for _ in 0..n {
+                    let owned = Owned::new(());
+                    let guard = Guard::new();
+                    unsafe { collector.collect_owned(owned, &guard) };
+                }
+                drop(collector);
+                barrier.wait();
+            }
+        }));
+    }
+
+    let mut group = c.benchmark_group("PrivateCollector: parallel retire");
+    for concurrency in [1, 2, 4, 8] {
+        group.throughput(Throughput::Elements(concurrency as u64));
+        group.bench_with_input(
+            BenchmarkId::from_parameter(concurrency),
+            &concurrency,
+            |b, &concurrency| {
+                b.iter_custom(|n| {
+                    let collector = Arc::new(PrivateCollector::new());
+                    let barrier = Arc::new(Barrier::new(concurrency + 1));
+                    for sender in &senders[..concurrency] {
+                        sender
+                            .send((n, collector.clone(), barrier.clone()))
+                            .unwrap();
+                    }
+                    drop(collector);
+                    barrier.wait();
+                    let start = Instant::now();
+                    barrier.wait();
+                    start.elapsed()
+                })
+            },
+        );
+    }
+    group.finish();
+    drop(senders);
+    for worker in workers {
+        worker.join().unwrap();
+    }
+}
+
 fn test_traverse(n: usize, iter: u64) -> Duration {
     let barrier = Arc::new(Barrier::new(n + 1));
     let mut threads = Vec::with_capacity(n);
@@ -143,6 +194,7 @@ criterion_group!(
     guard_traversal_64,
     owned_allocate,
     private_collector_push,
+    private_collector_parallel_retire,
     shared_allocate,
 );
 criterion_main!(ebr);
