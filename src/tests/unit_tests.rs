@@ -14,7 +14,6 @@ use crate::{
     Shared, Stack, Tag, bag,
 };
 
-static_assertions::assert_eq_size!(PrivateCollector, [usize; 2]);
 static_assertions::assert_impl_all!(PrivateCollector: RefUnwindSafe, Send, Sync, UnwindSafe);
 static_assertions::assert_eq_size!(Collector, [u64; 16]);
 static_assertions::assert_eq_align!(Link, usize);

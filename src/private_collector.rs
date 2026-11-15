@@ -149,7 +149,6 @@ impl PrivateCollector {
             self.export_then_splice(ptr)
         };
         if let Err(payload) = catch_unwind(|| {
-            // Ignore alignment bits and mix higher bits for a stable per-thread shard.
             let address = guard.collector_ptr().as_ptr().addr() / align_of::<Collector>();
             let slot = &self.states[(address ^ (address >> 4)) & 3];
             let mut state = slot.load(Acquire);
@@ -163,8 +162,7 @@ impl PrivateCollector {
                     }
                 }
             }
-            // Safe borrowing excludes concurrent PrivateCollector::drop; the active
-            // guard also protects any registered state encountered during initialization.
+            // The active guard protects any registered state encountered during initialization.
             unsafe {
                 (*state).register_collector(guard.collector_ptr());
                 if (*state).push(head, tail, guard.epoch()) {
