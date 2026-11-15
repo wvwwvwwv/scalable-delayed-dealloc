@@ -494,6 +494,61 @@ fn atomic_shared_conversion() {
 }
 
 #[test]
+fn atomic_pointer_publication() {
+    macro_rules! check {
+        ($atomic:ident, $owner:ident) => {
+            for operation in 0..3 {
+                let value = $atomic::<usize>::null();
+                let guard = Guard::new();
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        drop(value.swap((Some($owner::new(42)), Tag::None), Relaxed));
+                    });
+                    loop {
+                        let observed = if operation == 0 {
+                            value.update_tag_if(
+                                Tag::First,
+                                |ptr| ptr.as_ref().is_some_and(|v| *v == 42),
+                                Relaxed,
+                                Relaxed,
+                                &guard,
+                            )
+                        } else {
+                            let result = if operation == 1 {
+                                value.compare_exchange(
+                                    Ptr::null(),
+                                    (None, Tag::None),
+                                    Relaxed,
+                                    Relaxed,
+                                    &guard,
+                                )
+                            } else {
+                                value.compare_exchange_weak(
+                                    Ptr::null(),
+                                    (None, Tag::None),
+                                    Relaxed,
+                                    Relaxed,
+                                    &guard,
+                                )
+                            };
+                            result
+                                .err()
+                                .is_some_and(|(_, ptr)| ptr.as_ref().is_some_and(|v| *v == 42))
+                        };
+                        if observed {
+                            break;
+                        }
+                        thread::yield_now();
+                    }
+                });
+            }
+        };
+    }
+    check!(AtomicOwned, Owned);
+    check!(AtomicShared, Shared);
+}
+
+#[test]
 fn atomic_owned_update_tag_if() {
     struct Payload(usize, Arc<AtomicUsize>);
     impl Drop for Payload {

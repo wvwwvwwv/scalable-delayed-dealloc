@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::{self, Relaxed};
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicPtr;
 
-use super::ref_counted::{RefCounted, post_load_fence, safe_load_ordering, safe_store_ordering};
+use super::ref_counted::{RefCounted, safe_load_ordering, safe_store_ordering};
 use super::{Guard, Owned, Ptr, Tag};
 
 /// [`AtomicOwned`] and [`Owned`] are smart pointers that exclusively own an instance of type `T`.
@@ -138,9 +138,7 @@ impl<T> AtomicOwned<T> {
     #[inline]
     #[must_use]
     pub fn load<'g>(&self, order: Ordering, _guard: &'g Guard) -> Ptr<'g, T> {
-        let ptr = Ptr::from(self.ptr.load(safe_load_ordering(order)));
-        post_load_fence(order);
-        ptr
+        Ptr::from(self.ptr.load(safe_load_ordering(order)))
     }
 
     /// Atomically stores the given value into the [`AtomicOwned`], returning the previous value.
@@ -177,7 +175,6 @@ impl<T> AtomicOwned<T> {
         .cast_mut();
         order = safe_load_ordering(safe_store_ordering(order));
         let prev = self.ptr.swap(desired, order);
-        post_load_fence(order);
         let tag = Tag::into_tag(prev);
         let prev_ptr = Tag::unset_tag(prev).cast_mut();
         forget(new);
@@ -208,9 +205,9 @@ impl<T> AtomicOwned<T> {
     ///
     /// # Memory ordering
     ///
-    /// If `condition` dereferences the supplied [`Ptr`], `fetch_order` must be
-    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
-    /// pointed-to instance's published initialization on the initial fetch and every retry.
+    /// The initial fetch and every retry acquire the pointed-to instance's published
+    /// initialization. `fetch_order` is upgraded to at least [`Acquire`](Ordering::Acquire),
+    /// and `set_order` to at least [`AcqRel`](Ordering::AcqRel).
     ///
     /// # Examples
     ///
@@ -240,8 +237,8 @@ impl<T> AtomicOwned<T> {
         #[allow(deprecated)]
         self.ptr
             .fetch_update(
-                set_order,
-                fetch_order,
+                safe_load_ordering(safe_store_ordering(set_order)),
+                safe_load_ordering(fetch_order),
                 #[inline]
                 |ptr| {
                     if condition(Ptr::from(ptr)) {
@@ -264,9 +261,9 @@ impl<T> AtomicOwned<T> {
     ///
     /// # Memory ordering
     ///
-    /// If the [`Ptr`] returned in `Err` is dereferenced, `failure` must be
-    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
-    /// pointed-to instance's published initialization.
+    /// `success` is upgraded to at least [`AcqRel`](Ordering::AcqRel), and `failure` to
+    /// at least [`Acquire`](Ordering::Acquire), acquiring published initialization even
+    /// when the comparison fails.
     ///
     /// # Examples
     ///
@@ -314,10 +311,9 @@ impl<T> AtomicOwned<T> {
             current.underlying_ptr().cast_mut(),
             desired,
             success,
-            failure,
+            safe_load_ordering(failure),
         ) {
             Ok(prev) => {
-                post_load_fence(success);
                 let prev_owned = NonNull::new(Tag::unset_tag(prev).cast_mut()).map(Owned::from);
                 forget(new);
                 Ok((prev_owned, Ptr::from(desired)))
@@ -338,9 +334,9 @@ impl<T> AtomicOwned<T> {
     ///
     /// # Memory ordering
     ///
-    /// If the [`Ptr`] returned in `Err` is dereferenced, `failure` must be
-    /// [`Acquire`](Ordering::Acquire) or [`SeqCst`](Ordering::SeqCst) to acquire the
-    /// pointed-to instance's published initialization.
+    /// `success` is upgraded to at least [`AcqRel`](Ordering::AcqRel), and `failure` to
+    /// at least [`Acquire`](Ordering::Acquire), acquiring published initialization even
+    /// when the comparison fails.
     ///
     /// # Examples
     ///
@@ -386,10 +382,9 @@ impl<T> AtomicOwned<T> {
             current.underlying_ptr().cast_mut(),
             desired,
             success,
-            failure,
+            safe_load_ordering(failure),
         ) {
             Ok(prev) => {
-                post_load_fence(success);
                 let prev_owned = NonNull::new(Tag::unset_tag(prev).cast_mut()).map(Owned::from);
                 forget(new);
                 Ok((prev_owned, Ptr::from(desired)))
@@ -417,7 +412,6 @@ impl<T> AtomicOwned<T> {
     #[must_use]
     pub fn into_owned(self, order: Ordering) -> Option<Owned<T>> {
         let ptr = self.ptr.swap(null_mut(), safe_load_ordering(order));
-        post_load_fence(order);
         if let Some(underlying_ptr) = NonNull::new(Tag::unset_tag(ptr).cast_mut()) {
             return Some(Owned::from(underlying_ptr));
         }

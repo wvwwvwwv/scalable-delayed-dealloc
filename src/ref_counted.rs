@@ -173,34 +173,11 @@ impl<T> Deref for RefCounted<T> {
 /// Returns a safe memory [`Ordering`] for loading a [`RefCounted`].
 #[inline]
 pub(super) const fn safe_load_ordering(mo: Ordering) -> Ordering {
-    if cfg!(all(
-        any(target_arch = "arm", target_arch = "aarch64"),
-        not(any(miri, feature = "loom")),
-    )) {
-        // The condition was copied from `crossbeam-utils`:
-        // https://github.com/crossbeam-rs/crossbeam-utils/blob/master/src/atomic/consume.rs#L28
-        mo
-    } else {
-        // Dependent loads are never reordered on any of the supported platforms, but to be on the
-        // safe side, `Relaxed` and `Release` are upgraded to `Acquire` and `AcqRel`.
-        match mo {
-            Relaxed => Acquire,
-            Release => AcqRel,
-            _ => mo,
-        }
-    }
-}
-
-/// Puts an appropriate memory fence after a load operation.
-#[inline]
-pub(super) fn post_load_fence(mo: Ordering) {
-    if cfg!(all(
-        any(target_arch = "arm", target_arch = "aarch64"),
-        not(any(miri, feature = "loom")),
-    )) && mo == Relaxed
-    {
-        // See `safe_load_ordering`.
-        std::sync::atomic::compiler_fence(Acquire);
+    // Acquire published initialization before exposing a safely dereferenceable pointer.
+    match mo {
+        Relaxed => Acquire,
+        Release => AcqRel,
+        _ => mo,
     }
 }
 

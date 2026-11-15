@@ -459,7 +459,7 @@ impl Collector {
 
             let mut retry_guard = Defer::new(true, |retry| {
                 if retry {
-                    Self::set_has_garbage(this_ptr);
+                    (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
                 }
             });
             if u8::from((*this_ptr.as_ptr()).epoch) != GLOBAL_ROOT.epoch.load(Relaxed) {

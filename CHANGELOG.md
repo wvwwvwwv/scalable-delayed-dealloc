@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.10.2
+
+* Fix potential epoch starvation issues.
+* Use safer default memory ordering.
+
 ## 4.10.1
 
 * Harden thread-local shutdown, panic, and OOM handling.

@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::{self, Acquire, Relaxed};
 #[cfg(feature = "loom")]
 use loom::sync::atomic::AtomicPtr;
 
-use super::ref_counted::{RefCounted, post_load_fence, safe_load_ordering, safe_store_ordering};
+use super::ref_counted::{RefCounted, safe_load_ordering, safe_store_ordering};
 use super::{Guard, Ptr, Shared, Tag};
 
 /// [`AtomicShared`] and [`Shared`] are smart pointers that provide shared ownership of an instance
@@ -139,9 +139,7 @@ impl<T> AtomicShared<T> {
     #[inline]
     #[must_use]
     pub fn load<'g>(&self, order: Ordering, _guard: &'g Guard) -> Ptr<'g, T> {
-        let ptr = Ptr::from(self.ptr.load(safe_load_ordering(order)));
-        post_load_fence(order);
-        ptr
+        Ptr::from(self.ptr.load(safe_load_ordering(order)))
     }
 
     /// Atomically stores the given value into the [`AtomicShared`], returning the previous value.
@@ -178,7 +176,6 @@ impl<T> AtomicShared<T> {
         .cast_mut();
         order = safe_load_ordering(safe_store_ordering(order));
         let prev = self.ptr.swap(desired, order);
-        post_load_fence(order);
         let tag = Tag::into_tag(prev);
         let prev_ptr = Tag::unset_tag(prev).cast_mut();
         forget(new);
@@ -209,9 +206,9 @@ impl<T> AtomicShared<T> {
     ///
     /// # Memory ordering
     ///
-    /// If `condition` dereferences the supplied [`Ptr`], `fetch_order` must be
-    /// [`Acquire`] or [`SeqCst`](Ordering::SeqCst) to acquire the pointed-to instance's published
-    /// initialization on the initial fetch and every retry.
+    /// The initial fetch and every retry acquire the pointed-to instance's published
+    /// initialization. `fetch_order` is upgraded to at least [`Acquire`],
+    /// and `set_order` to at least [`AcqRel`](Ordering::AcqRel).
     ///
     /// # Examples
     ///
@@ -241,8 +238,8 @@ impl<T> AtomicShared<T> {
         #[allow(deprecated)]
         self.ptr
             .fetch_update(
-                set_order,
-                fetch_order,
+                safe_load_ordering(safe_store_ordering(set_order)),
+                safe_load_ordering(fetch_order),
                 #[inline]
                 |ptr| {
                     if condition(Ptr::from(ptr)) {
@@ -265,9 +262,8 @@ impl<T> AtomicShared<T> {
     ///
     /// # Memory ordering
     ///
-    /// If the [`Ptr`] returned in `Err` is dereferenced, `failure` must be
-    /// [`Acquire`] or [`SeqCst`](Ordering::SeqCst) to acquire the pointed-to instance's published
-    /// initialization.
+    /// `success` is upgraded to at least [`AcqRel`](Ordering::AcqRel), and `failure` to
+    /// at least [`Acquire`], acquiring published initialization even when the comparison fails.
     ///
     /// # Examples
     ///
@@ -319,10 +315,9 @@ impl<T> AtomicShared<T> {
             current.underlying_ptr().cast_mut(),
             desired,
             success,
-            failure,
+            safe_load_ordering(failure),
         ) {
             Ok(prev) => {
-                post_load_fence(success);
                 let prev_shared = NonNull::new(Tag::unset_tag(prev).cast_mut()).map(Shared::from);
                 forget(new);
                 Ok((prev_shared, Ptr::from(desired)))
@@ -343,9 +338,8 @@ impl<T> AtomicShared<T> {
     ///
     /// # Memory ordering
     ///
-    /// If the [`Ptr`] returned in `Err` is dereferenced, `failure` must be
-    /// [`Acquire`] or [`SeqCst`](Ordering::SeqCst) to acquire the pointed-to instance's published
-    /// initialization.
+    /// `success` is upgraded to at least [`AcqRel`](Ordering::AcqRel), and `failure` to
+    /// at least [`Acquire`], acquiring published initialization even when the comparison fails.
     ///
     /// # Examples
     ///
@@ -391,10 +385,9 @@ impl<T> AtomicShared<T> {
             current.underlying_ptr().cast_mut(),
             desired,
             success,
-            failure,
+            safe_load_ordering(failure),
         ) {
             Ok(prev) => {
-                post_load_fence(success);
                 let prev_shared = NonNull::new(Tag::unset_tag(prev).cast_mut()).map(Shared::from);
                 forget(new);
                 Ok((prev_shared, Ptr::from(desired)))
@@ -447,7 +440,6 @@ impl<T> AtomicShared<T> {
     #[must_use]
     pub fn get_shared(&self, order: Ordering, _guard: &Guard) -> Option<Shared<T>> {
         let mut ptr = Tag::unset_tag(self.ptr.load(safe_load_ordering(order)));
-        post_load_fence(order);
         while !ptr.is_null() {
             if unsafe { (*ptr).try_add_ref(Acquire) } {
                 return NonNull::new(ptr.cast_mut()).map(Shared::from);
@@ -476,7 +468,6 @@ impl<T> AtomicShared<T> {
     #[must_use]
     pub fn into_shared(self, order: Ordering) -> Option<Shared<T>> {
         let ptr = self.ptr.swap(null_mut(), safe_load_ordering(order));
-        post_load_fence(order);
         if let Some(underlying_ptr) = NonNull::new(Tag::unset_tag(ptr).cast_mut()) {
             return Some(Shared::from(underlying_ptr));
         }
