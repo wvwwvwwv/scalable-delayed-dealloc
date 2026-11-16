@@ -1225,6 +1225,7 @@ mod tests {
                         collector.scan_obliged = scan_obliged;
                         collector.has_pending_work = has_pending_work;
                         collector.next_epoch_update = countdown;
+                        let this_ptr = NonNull::from(&mut collector);
                         Collector::rotate_bags(this_ptr);
                         assert_eq!(
                             collector.next_epoch_update,
@@ -1237,9 +1238,9 @@ mod tests {
                         assert_eq!(collector.scan_obliged, scan_obliged);
                         assert_eq!(collector.has_pending_work, has_pending_work);
 
-                        // Shared pending work preserves rotation retries but allows delegation.
                         for found_stale_collector in [false, true] {
                             collector.has_pending_work = has_pending_work;
+                            let this_ptr = NonNull::from(&mut collector);
                             Collector::backoff_scan(this_ptr, found_stale_collector);
                             let must_retry = local_garbage || scan_obliged || found_stale_collector;
                             assert_eq!(collector.has_pending_work, has_pending_work && must_retry);
@@ -1265,8 +1266,8 @@ mod tests {
             }
         }
 
-        // Reclamation callbacks must be able to schedule fresh work after rotation goes idle.
         let mut collector = Collector::new();
+        collector.next_epoch_update = Collector::BACKOFF;
         let this_ptr = NonNull::from(&mut collector);
         let mut callback = Callback {
             collector: this_ptr,
@@ -1281,8 +1282,10 @@ mod tests {
                 Collector::accelerate(callback.collector);
             }),
         };
-        collector.bag.next = &raw mut callback.link;
-        collector.next_epoch_update = Collector::BACKOFF;
+        let link = ptr::from_mut(&mut callback)
+            .map_addr(|addr| addr + offset_of!(Callback, link))
+            .cast::<Link>();
+        unsafe { (*this_ptr.as_ptr()).bag.next = link };
         Collector::rotate_bags(this_ptr);
         assert_eq!(collector.next_epoch_update, 0);
         assert!(!collector.bag.is_empty());
@@ -1314,6 +1317,7 @@ mod tests {
         assert!(!pending && !owned);
         collector.has_pending_work = has_pending || pending || owned;
         collector.next_epoch_update = Collector::CADENCE - 1;
+        let this_ptr = NonNull::from(&mut collector);
         Collector::rotate_bags(this_ptr);
         assert!(collector.bag.is_empty());
         assert!(!collector.scan_obliged);
@@ -1329,7 +1333,7 @@ mod tests {
         let (_, _, has_pending) = root.scan_private(this_ptr, None);
         assert!(!has_pending);
         collector.has_pending_work = has_pending;
-        Collector::rotate_bags(this_ptr);
+        Collector::rotate_bags(NonNull::from(&mut collector));
         assert_eq!(collector.next_epoch_update, Collector::CADENCE);
     }
 
@@ -1535,7 +1539,6 @@ mod tests {
 
     #[test]
     fn stale_reader_scan_backoff() {
-        // Keep an older reader pinned while another thread attempts epoch advancement.
         let guard = Guard::new();
         let old_epoch = unsafe { (*guard.collector_ptr().as_ptr()).epoch };
         thread::spawn(move || {
@@ -1555,7 +1558,6 @@ mod tests {
             let collector = guard.collector_ptr();
             let epoch = guard.epoch();
             drop(guard);
-            // Other tests may hold the chain lock; wait until this scan reaches the stale reader.
             loop {
                 assert!(Instant::now() < deadline);
                 Guard::new().accelerate();
@@ -1571,7 +1573,6 @@ mod tests {
                     0
                 );
             }
-            // Normal guard drops count down before another blocked scan resets the backoff.
             for remaining in (0..Collector::BACKOFF).rev() {
                 drop(Guard::new());
                 assert_eq!(
@@ -1579,7 +1580,6 @@ mod tests {
                     remaining
                 );
             }
-            // The next drop attempts a scan, but may encounter another chain-lock owner.
             drop(Guard::new());
             assert_eq!(Guard::new().epoch(), epoch);
         })
@@ -1702,10 +1702,8 @@ mod tests {
         }
         assert_eq!(completed.load(Relaxed), 8);
 
-        // A drained bucket must notify again when it is reused.
         let link = DeferredClosure::alloc(|| {});
         assert!(state.push_internal(link, link, Epoch::from_u8(0)));
-        // Other epoch buckets notify independently.
         let link = DeferredClosure::alloc(|| {});
         assert!(state.push_internal(link, link, Epoch::from_u8(1)));
         let link = DeferredClosure::alloc(|| {});
