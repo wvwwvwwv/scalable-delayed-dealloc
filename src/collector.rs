@@ -25,8 +25,8 @@ pub(super) struct Collector {
     epoch: Epoch,
     /// Number of operations to trigger an attempt to update the global epoch.
     next_epoch_update: u8,
-    /// Whether exclusively owned private garbage may still require this collector to scan.
-    has_private_garbage: bool,
+    /// Whether a private publication or exclusively owned pending work requires this thread to scan.
+    scan_obliged: bool,
     /// Slot in the arena allocator.
     arena_slot: u8,
     /// Number of active readers.
@@ -103,7 +103,7 @@ impl Collector {
             state: AtomicU8::new(Self::INACTIVE),
             epoch: Epoch::from_u8(0),
             next_epoch_update: Self::CADENCE,
-            has_private_garbage: false,
+            scan_obliged: false,
             arena_slot: u8::MAX,
             num_readers: 0,
             bag: GarbageBag::new(),
@@ -121,7 +121,7 @@ impl Collector {
 
         self.state.store(Self::INACTIVE, Relaxed);
         self.next_epoch_update = Self::CADENCE;
-        self.has_private_garbage = false;
+        self.scan_obliged = false;
         self.arena_slot = arena_slot;
     }
 
@@ -281,10 +281,10 @@ impl Collector {
         }
     }
 
-    /// Returns whether a contended scan can leave further scanning to another collector.
+    /// Returns whether another scanner can take over without abandoning local work.
     #[inline]
     fn can_skip_scan_retry(this_ptr: NonNull<Self>) -> bool {
-        unsafe { (*this_ptr.as_ptr()).bag.is_empty() && !(*this_ptr.as_ptr()).has_private_garbage }
+        unsafe { (*this_ptr.as_ptr()).bag.is_empty() && !(*this_ptr.as_ptr()).scan_obliged }
     }
 
     /// Collects retired memory chunks into appropriate garbage bags.
@@ -473,7 +473,11 @@ impl Collector {
                 }
             });
             if u8::from((*this_ptr.as_ptr()).epoch) != GLOBAL_ROOT.epoch.load(Relaxed) {
-                // Refresh the known epoch on a later guard and retry at the normal cadence.
+                // Preserve its obligations to scan.
+                if Self::can_skip_scan_retry(this_ptr) {
+                    (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
+                    *retry_guard.val() = false;
+                }
                 return;
             }
 
@@ -482,8 +486,7 @@ impl Collector {
             let Ok(mut current_ptr) = lock_result else {
                 // Another chain-lock owner takes over scanning collectors.
                 if Self::can_skip_scan_retry(this_ptr) {
-                    // Local bags still need rotation, and exclusively owned private queues can only
-                    // be drained in this collector.
+                    // Preserve its obligations to scan.
                     (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
                     *retry_guard.val() = false;
                 }
@@ -567,12 +570,12 @@ impl Collector {
             }
 
             // Clear states here, then merge the reclamation result.
-            (*this_ptr.as_ptr()).has_private_garbage = false;
+            (*this_ptr.as_ptr()).scan_obliged = false;
             (*this_ptr.as_ptr()).next_epoch_update = next_epoch_update;
             if !begin_ptr.is_null() {
                 let (pending, has_owned_pending) =
                     CollectorRoot::reclaim_private(this_ptr, begin_ptr, end_ptr);
-                (*this_ptr.as_ptr()).has_private_garbage |= has_owned_pending;
+                (*this_ptr.as_ptr()).scan_obliged |= has_owned_pending;
                 if pending {
                     Self::set_has_garbage(this_ptr);
                 }
@@ -863,8 +866,8 @@ impl PrivateState {
             self.collector.store(null_mut(), Release);
         }
         if self.push_internal(head, tail, guard.epoch()) {
-            // The first pusher triggers scanning until the bucket is reclaimed.
-            unsafe { (*collector.as_ptr()).has_private_garbage |= self.is_owned_by(collector) };
+            // The first pusher must complete a scan even if this state is already shared.
+            unsafe { (*collector.as_ptr()).scan_obliged = true };
             Collector::set_has_garbage(collector);
         }
     }
@@ -1388,6 +1391,84 @@ mod tests {
     }
 
     #[test]
+    fn scan_retry_requires_empty_bag_and_no_obligation() {
+        let mut collector = Collector::new();
+        let this_ptr = NonNull::from(&mut collector);
+        assert!(Collector::can_skip_scan_retry(this_ptr));
+        collector.scan_obliged = true;
+        assert!(!Collector::can_skip_scan_retry(this_ptr));
+        collector.scan_obliged = false;
+        Collector::collect(this_ptr, DeferredClosure::alloc(|| {}));
+        assert!(!Collector::can_skip_scan_retry(this_ptr));
+        for head in collector.bag.pop_all() {
+            Collector::dealloc(head);
+        }
+        assert!(Collector::can_skip_scan_retry(this_ptr));
+    }
+
+    #[test]
+    fn newer_epoch_preserves_scan_obligations() {
+        // Exercise no work, local work, shared private work, and owned private work.
+        for kind in 0..4 {
+            thread::spawn(move || {
+                let guard = Guard::new();
+                let collector = guard.collector_ptr();
+                let old_epoch = unsafe { (*collector.as_ptr()).epoch };
+                let state = PrivateState::new();
+                let (advanced_tx, advanced_rx) = mpsc::channel();
+                let (resume_tx, resume_rx) = mpsc::channel();
+                let scanner = thread::spawn(move || {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    loop {
+                        let guard = Guard::new();
+                        if guard.epoch() != old_epoch {
+                            break;
+                        }
+                        assert!(Instant::now() < deadline);
+                        guard.accelerate();
+                        drop(guard);
+                        thread::yield_now();
+                    }
+                    advanced_tx.send(()).unwrap();
+                    resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                });
+                advanced_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+                // Publish after the other scanner has advanced. The old guard prevents another
+                // epoch advance until it is dropped, guaranteeing the mismatch branch is taken.
+                if kind == 1 {
+                    Collector::collect(collector, DeferredClosure::alloc(|| {}));
+                } else if kind >= 2 {
+                    if kind == 3 {
+                        state.collector.store(collector.as_ptr(), Relaxed);
+                    }
+                    let link = DeferredClosure::alloc(|| {});
+                    state.push(link, link, &guard);
+                    assert!(unsafe { (*collector.as_ptr()).scan_obliged });
+                }
+                guard.accelerate();
+                drop(guard);
+                unsafe {
+                    let can_idle = kind == 0 && (*collector.as_ptr()).bag.is_empty();
+                    assert_eq!(
+                        (*collector.as_ptr()).next_epoch_update,
+                        if can_idle {
+                            Collector::CADENCE
+                        } else {
+                            Collector::CADENCE - 1
+                        }
+                    );
+                }
+                PrivateState::close(ptr::from_ref(&state).cast_mut());
+                resume_tx.send(()).unwrap();
+                scanner.join().unwrap();
+            })
+            .join()
+            .unwrap();
+        }
+    }
+
+    #[test]
     fn private_notify_collector() {
         thread::spawn(|| {
             let guard = Guard::new();
@@ -1396,11 +1477,11 @@ mod tests {
             state.collector.store(collector.as_ptr(), Relaxed);
             let link = DeferredClosure::alloc(|| {});
             state.push(link, link, &guard);
-            assert!(unsafe { (*collector.as_ptr()).has_private_garbage });
+            assert!(unsafe { (*collector.as_ptr()).scan_obliged });
             assert!(guard.has_garbage());
 
             unsafe {
-                (*collector.as_ptr()).has_private_garbage = false;
+                (*collector.as_ptr()).scan_obliged = false;
                 (*collector.as_ptr()).next_epoch_update = Collector::CADENCE;
             }
             let link = DeferredClosure::alloc(|| {});
@@ -1417,7 +1498,7 @@ mod tests {
             shared_state.push(link, link, &guard);
             assert!(shared_state.collector.load(Relaxed).is_null());
             assert!(guard.has_garbage());
-            assert!(!unsafe { (*collector.as_ptr()).has_private_garbage });
+            assert!(unsafe { (*collector.as_ptr()).scan_obliged });
             PrivateState::close(ptr::from_ref(&shared_state).cast_mut());
         })
         .join()

@@ -1,4 +1,4 @@
-use std::mem::{align_of, forget};
+use std::mem::forget;
 use std::panic::catch_unwind;
 use std::ptr::null_mut;
 use std::sync::atomic::AtomicPtr;
@@ -43,8 +43,8 @@ use super::{Guard, Owned, Shared};
 /// See [`collect_owned`](Self::collect_owned) and [`collect_shared`](Self::collect_shared).
 #[derive(Debug)]
 pub struct PrivateCollector {
-    /// Lazily acquired arena states, closed on drop and retired by a scanner.
-    states: [AtomicPtr<PrivateState>; 4],
+    /// Lazily acquired arena state, closed on drop and retired by a scanner.
+    state: AtomicPtr<PrivateState>,
     /// Backup garbage bag used if retirement-state initialization unwinds.
     backup_garbage_bag: AtomicPtr<Link>,
 }
@@ -63,7 +63,7 @@ impl PrivateCollector {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            states: [const { AtomicPtr::new(null_mut()) }; 4],
+            state: AtomicPtr::new(null_mut()),
             backup_garbage_bag: AtomicPtr::new(null_mut()),
         }
     }
@@ -149,12 +149,13 @@ impl PrivateCollector {
             self.export_then_splice(ptr)
         };
         if let Err(payload) = catch_unwind(|| {
-            let address = guard.collector_ptr().as_ptr().addr() / align_of::<Collector>();
-            let slot = &self.states[(address ^ (address >> 4)) & 3];
-            let mut state = slot.load(Acquire);
+            let mut state = self.state.load(Acquire);
             if state.is_null() {
                 let candidate = PrivateState::register(guard.collector_ptr());
-                match slot.compare_exchange(null_mut(), candidate, Release, Acquire) {
+                match self
+                    .state
+                    .compare_exchange(null_mut(), candidate, Release, Acquire)
+                {
                     Ok(_) => state = candidate,
                     Err(actual) => {
                         PrivateState::close(candidate);
@@ -230,11 +231,9 @@ impl Default for PrivateCollector {
 impl Drop for PrivateCollector {
     #[inline]
     fn drop(&mut self) {
-        for slot in &self.states {
-            let state = slot.swap(null_mut(), Acquire);
-            if !state.is_null() {
-                PrivateState::close(state);
-            }
+        let state = self.state.swap(null_mut(), Acquire);
+        if !state.is_null() {
+            PrivateState::close(state);
         }
         let link = self.backup_garbage_bag.swap(null_mut(), Acquire);
         Collector::dealloc(link);
