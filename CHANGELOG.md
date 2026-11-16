@@ -3,6 +3,7 @@
 ## 4.10.3
 
 * Fix scalability issues in `PrivateCollector`.
+* Optimize collector scan retries under contention.
 
 ## 4.10.2
 

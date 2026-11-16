@@ -71,6 +71,55 @@ fn shared_allocate(c: &mut Criterion) {
     }
 }
 
+fn collector_parallel_scan(c: &mut Criterion) {
+    let mut workers = Vec::new();
+    let mut senders = Vec::new();
+    for _ in 0..12 {
+        let (sender, receiver) = mpsc::channel::<(u64, Arc<Barrier>)>();
+        senders.push(sender);
+        workers.push(thread::spawn(move || {
+            while let Ok((n, barrier)) = receiver.recv() {
+                barrier.wait();
+                for _ in 0..n {
+                    let guard = Guard::new();
+                    guard.set_has_garbage();
+                    drop(guard);
+                    for _ in 0..16 {
+                        drop(Guard::new());
+                    }
+                }
+                barrier.wait();
+            }
+        }));
+    }
+
+    let mut group = c.benchmark_group("Collector: parallel scan");
+    for concurrency in [1, 2, 4, 8] {
+        group.throughput(Throughput::Elements(concurrency as u64));
+        group.bench_with_input(
+            BenchmarkId::from_parameter(concurrency),
+            &concurrency,
+            |b, &concurrency| {
+                b.iter_custom(|n| {
+                    let barrier = Arc::new(Barrier::new(concurrency + 1));
+                    for sender in &senders[..concurrency] {
+                        sender.send((n, barrier.clone())).unwrap();
+                    }
+                    barrier.wait();
+                    let start = Instant::now();
+                    barrier.wait();
+                    start.elapsed()
+                })
+            },
+        );
+    }
+    group.finish();
+    drop(senders);
+    for worker in workers {
+        worker.join().unwrap();
+    }
+}
+
 fn private_collector_push(c: &mut Criterion) {
     let private_collector = PrivateCollector::new();
     unsafe {
@@ -193,6 +242,7 @@ criterion_group!(
     guard_traversal_8,
     guard_traversal_64,
     owned_allocate,
+    collector_parallel_scan,
     private_collector_push,
     private_collector_parallel_retire,
     shared_allocate,

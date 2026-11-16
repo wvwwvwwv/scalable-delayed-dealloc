@@ -164,11 +164,7 @@ impl PrivateCollector {
             }
             // The active guard protects any registered state encountered during initialization.
             unsafe {
-                (*state).register_collector(guard.collector_ptr());
-                if (*state).push(head, tail, guard.epoch()) {
-                    // The first pusher drives scanning until this bucket is reclaimed.
-                    guard.set_has_garbage();
-                }
+                (*state).push(head, tail, guard);
             }
         }) {
             self.fallback(head, tail);
