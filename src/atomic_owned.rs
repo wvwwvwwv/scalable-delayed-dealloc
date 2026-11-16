@@ -92,7 +92,7 @@ impl<T> AtomicOwned<T> {
         Self { ptr }
     }
 
-    /// Creates a null [`AtomicOwned`] that does not own any instance (loom variant).
+    /// Creates a null [`AtomicOwned`] that does not own any instance (Loom variant).
     #[cfg(feature = "loom")]
     #[inline]
     #[must_use]

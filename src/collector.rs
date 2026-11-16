@@ -176,7 +176,7 @@ impl Collector {
                 // region cannot be reclaimed until any threads holding a pointer to the region turn
                 // inactive, because the reclaimer needs to wait for at least two `SeqCst` barrier
                 // events in `scan` to reclaim the memory region, and the fact that the other
-                // threads were able to load a valid pointer means that the thread was between
+                // threads were able to load a valid pointer means that those threads were between
                 // the same `SeqCst` barrier event pair or an older one; if the former, one of the
                 // two `scan` events must have observed that the thread was active (this cannot be
                 // achieved by `Release-Acquire` relationships), preventing the global epoch from
@@ -255,7 +255,7 @@ impl Collector {
         // It is called by an active `Guard`; therefore, it is after a `SeqCst` memory barrier. Each
         // epoch update is preceded by another `SeqCst` memory barrier; therefore, those two events
         // are globally ordered. If the `SeqCst` event during the `Guard` creation happened before
-        // the other `SeqCst` event, this will either load the last previous epoch value, or the
+        // the other `SeqCst` event, this will either load the last previous epoch value or the
         // current value. If not, it is guaranteed that it reads the latest global epoch value.
         //
         // It is not possible to return the known epoch here since the global epoch value is rotated
@@ -642,11 +642,21 @@ impl CollectorRoot {
     /// Transfers pending links into the collector's retirement bag.
     #[inline]
     fn collect_pending(&self, collector: NonNull<Collector>) {
-        let mut current = self.fallback.swap(null_mut(), Acquire);
+        let mut current = self.fallback.load(Acquire);
         while !current.is_null() {
-            let next = unsafe { (*current).next_ptr(Relaxed) };
-            Collector::collect(collector, current);
-            current = next;
+            match self
+                .fallback
+                .compare_exchange_weak(current, null_mut(), Acquire, Acquire)
+            {
+                Ok(mut head) => {
+                    while !head.is_null() {
+                        let next = unsafe { (*head).next_ptr(Relaxed) };
+                        Collector::collect(collector, head);
+                        head = next;
+                    }
+                }
+                Err(actual) => current = actual,
+            }
         }
     }
 

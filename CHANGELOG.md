@@ -2,7 +2,6 @@
 
 ## 4.10.3
 
-* Fix scalability issues in `PrivateCollector`.
 * Optimize collector scan retries under contention.
 
 ## 4.10.2
@@ -235,7 +234,7 @@
 
 ## 3.0.4
 
-* Adjust tests to be more `Miri` friendly.
+* Adjust tests to be more `Miri`-friendly.
 
 ## 3.0.3
 

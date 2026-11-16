@@ -288,7 +288,7 @@ pub trait LinkedList: Sized {
             }
         }
 
-        // `current` has been deleted.
+        // `self` has been deleted.
         Err(entry)
     }
 

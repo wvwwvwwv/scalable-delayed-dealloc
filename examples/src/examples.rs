@@ -26,7 +26,7 @@ fn ebr_single_threaded() {
 
     assert_eq!(DROP_CNT.load(Relaxed), 0);
 
-    // It is possible to read the memory owned by `r`.
+    // It is possible to read the memory previously owned by `r`.
     assert!(p.as_ref().is_some());
 
     // Dropping `guard` ends `p`'s protected lifetime; reclamation may happen later.
