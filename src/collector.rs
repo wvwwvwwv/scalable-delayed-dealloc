@@ -90,6 +90,9 @@ impl Collector {
     /// The number of quiescent states before triggering an epoch update.
     const CADENCE: u8 = 1_u8 << 7;
 
+    /// Shorter retry countdown when an older active reader blocks epoch advancement.
+    const BACKOFF: u8 = Self::CADENCE / 8;
+
     /// Represents a quiescent state.
     const INACTIVE: u8 = Epoch::NUM_EPOCHS;
 
@@ -281,10 +284,19 @@ impl Collector {
         }
     }
 
-    /// Returns whether another scanner can take over without abandoning local work.
+    /// Sets the retry countdown after an incomplete scan without clearing local obligations.
     #[inline]
-    fn can_skip_scan_retry(this_ptr: NonNull<Self>) -> bool {
-        unsafe { (*this_ptr.as_ptr()).bag.is_empty() && !(*this_ptr.as_ptr()).scan_obliged }
+    fn backoff_scan(this_ptr: NonNull<Self>, found_stale_collector: bool) {
+        unsafe {
+            (*this_ptr.as_ptr()).next_epoch_update = if !found_stale_collector
+                && (*this_ptr.as_ptr()).bag.is_empty()
+                && !(*this_ptr.as_ptr()).scan_obliged
+            {
+                Self::CADENCE
+            } else {
+                Self::BACKOFF
+            };
+        }
     }
 
     /// Collects retired memory chunks into appropriate garbage bags.
@@ -467,25 +479,14 @@ impl Collector {
 
             GLOBAL_ROOT.collect_pending(this_ptr);
             if u8::from((*this_ptr.as_ptr()).epoch) != GLOBAL_ROOT.epoch.load(Relaxed) {
-                // Preserve its obligations to scan.
-                if Self::can_skip_scan_retry(this_ptr) {
-                    (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
-                } else {
-                    (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
-                }
+                Self::backoff_scan(this_ptr, false);
                 return;
             }
 
             // Only one thread is allowed to scan collectors.
             let lock_result = Self::lock_chain();
             let Ok(mut current_ptr) = lock_result else {
-                // Another chain-lock owner takes over scanning collectors.
-                if Self::can_skip_scan_retry(this_ptr) {
-                    // Preserve its obligations to scan.
-                    (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE;
-                } else {
-                    (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
-                }
+                Self::backoff_scan(this_ptr, false);
                 return;
             };
 
@@ -538,8 +539,7 @@ impl Collector {
                         continue;
                     }
                 } else if (state & Self::INACTIVE) == 0 && (state & !Self::INVALID) != known_epoch {
-                    // Not ready for an epoch update; retry at the normal cadence.
-                    (*this_ptr.as_ptr()).next_epoch_update = Self::CADENCE - 1;
+                    Self::backoff_scan(this_ptr, true);
                     return;
                 }
                 prev_ptr = current_ptr;
@@ -1398,12 +1398,67 @@ mod tests {
     }
 
     #[test]
+    fn stale_reader_scan_backoff() {
+        // Keep an older reader pinned while another thread attempts epoch advancement.
+        let guard = Guard::new();
+        let old_epoch = unsafe { (*guard.collector_ptr().as_ptr()).epoch };
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let guard = Guard::new();
+                if guard.epoch() != old_epoch {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                guard.accelerate();
+                drop(guard);
+                thread::yield_now();
+            }
+
+            let guard = Guard::new();
+            let collector = guard.collector_ptr();
+            let epoch = guard.epoch();
+            drop(guard);
+            // Other tests may hold the chain lock; wait until this scan reaches the stale reader.
+            loop {
+                assert!(Instant::now() < deadline);
+                Guard::new().accelerate();
+                if unsafe { (*collector.as_ptr()).next_epoch_update } == Collector::BACKOFF {
+                    break;
+                }
+                thread::yield_now();
+            }
+            unsafe {
+                assert_eq!((*collector.as_ptr()).num_readers, 0);
+                assert_ne!(
+                    (*collector.as_ptr()).state.load(Relaxed) & Collector::INACTIVE,
+                    0
+                );
+            }
+            // Normal guard drops count down before another blocked scan resets the backoff.
+            for remaining in (0..Collector::BACKOFF).rev() {
+                drop(Guard::new());
+                assert_eq!(
+                    unsafe { (*collector.as_ptr()).next_epoch_update },
+                    remaining
+                );
+            }
+            // The next drop attempts a scan, but may encounter another chain-lock owner.
+            drop(Guard::new());
+            assert_eq!(Guard::new().epoch(), epoch);
+        })
+        .join()
+        .unwrap();
+        drop(guard);
+    }
+
+    #[test]
     fn scan_obligations() {
         for kind in ["idle", "local", "shared", "owned", "cross_thread"] {
             thread::spawn(move || {
                 let guard = Guard::new();
                 let collector = guard.collector_ptr();
-                assert!(Collector::can_skip_scan_retry(collector));
+                assert!(!guard.has_garbage());
                 let old_epoch = unsafe { (*collector.as_ptr()).epoch };
                 let state = PrivateState::new();
                 let mut other_collector = Collector::new();
@@ -1454,7 +1509,12 @@ mod tests {
                     assert!(!unsafe { (*collector.as_ptr()).scan_obliged });
                     unsafe { (*collector.as_ptr()).scan_obliged = true };
                 }
-                assert_eq!(Collector::can_skip_scan_retry(collector), kind == "idle");
+                assert_eq!(
+                    unsafe {
+                        !(*collector.as_ptr()).bag.is_empty() || (*collector.as_ptr()).scan_obliged
+                    },
+                    kind != "idle"
+                );
                 guard.accelerate();
                 drop(guard);
                 unsafe {
@@ -1464,7 +1524,7 @@ mod tests {
                         if can_idle {
                             Collector::CADENCE
                         } else {
-                            Collector::CADENCE - 1
+                            Collector::BACKOFF
                         }
                     );
                 }
