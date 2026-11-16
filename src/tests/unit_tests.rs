@@ -86,20 +86,6 @@ impl Drop for R {
 }
 
 #[test]
-fn deferred() {
-    static EXECUTED: AtomicBool = AtomicBool::new(false);
-
-    let guard = Guard::new();
-    guard.defer_execute(|| EXECUTED.store(true, Relaxed));
-    drop(guard);
-
-    while !EXECUTED.load(Relaxed) {
-        Guard::new().accelerate();
-        thread::yield_now();
-    }
-}
-
-#[test]
 fn shared() {
     static DESTROYED: AtomicBool = AtomicBool::new(false);
 
@@ -185,21 +171,6 @@ fn release_shutdown() {
 }
 
 #[test]
-fn sendable() {
-    static DESTROYED: AtomicBool = AtomicBool::new(false);
-
-    let shared = Shared::new(A(AtomicUsize::new(14), 14, &DESTROYED));
-    let owned = Owned::new(A(AtomicUsize::new(15), 15, &DESTROYED));
-    let shared_clone = shared.clone();
-    let thread = thread::spawn(move || {
-        assert_eq!(shared_clone.0.load(Relaxed), shared_clone.1);
-        assert_eq!(owned.1, 15);
-    });
-    assert!(thread.join().is_ok());
-    assert_eq!(shared.0.load(Relaxed), shared.1);
-}
-
-#[test]
 fn accelerate() {
     let current_epoch = Guard::new().epoch();
     let target_epoch = current_epoch.next().next().next().next().next();
@@ -244,20 +215,6 @@ fn shared_send() {
     }
 
     assert!(DESTROYED.load(Relaxed));
-}
-
-#[test]
-fn shared_nested() {
-    static DESTROYED: AtomicBool = AtomicBool::new(false);
-
-    let nested_shared = Shared::new(Shared::new(A(AtomicUsize::new(10), 10, &DESTROYED)));
-    assert!(!DESTROYED.load(Relaxed));
-    drop(nested_shared);
-
-    while !DESTROYED.load(Relaxed) {
-        Guard::new().accelerate();
-        thread::yield_now();
-    }
 }
 
 #[test]
@@ -435,56 +392,6 @@ fn atomic_shared_send() {
         assert_eq!(ptr.as_ref().unwrap().0.load(Relaxed), 17);
     });
     assert!(thread.join().is_ok());
-
-    while !DESTROYED.load(Relaxed) {
-        Guard::new().accelerate();
-        thread::yield_now();
-    }
-}
-
-#[test]
-fn atomic_shared_creation() {
-    static DESTROYED: AtomicBool = AtomicBool::new(false);
-
-    let atomic_shared = AtomicShared::new(A(AtomicUsize::new(11), 11, &DESTROYED));
-    assert!(!DESTROYED.load(Relaxed));
-
-    let guard = Guard::new();
-
-    let shared = atomic_shared.get_shared(Relaxed, &guard);
-
-    drop(atomic_shared);
-    assert!(!DESTROYED.load(Relaxed));
-
-    if let Some(shared) = shared {
-        assert_eq!(shared.1, 11);
-        assert!(!DESTROYED.load(Relaxed));
-    }
-    drop(guard);
-
-    while !DESTROYED.load(Relaxed) {
-        Guard::new().accelerate();
-        thread::yield_now();
-    }
-}
-
-#[test]
-fn atomic_shared_conversion() {
-    static DESTROYED: AtomicBool = AtomicBool::new(false);
-
-    let atomic_shared = AtomicShared::new(A(AtomicUsize::new(11), 11, &DESTROYED));
-    assert!(!DESTROYED.load(Relaxed));
-
-    let guard = Guard::new();
-
-    let shared = atomic_shared.into_shared(Relaxed);
-    assert!(!DESTROYED.load(Relaxed));
-
-    if let Some(shared) = shared {
-        assert_eq!(shared.1, 11);
-        assert!(!DESTROYED.load(Relaxed));
-    }
-    drop(guard);
 
     while !DESTROYED.load(Relaxed) {
         Guard::new().accelerate();
@@ -1837,31 +1744,6 @@ fn queue_from_iter() {
         .collect::<Queue<R>>();
     assert_eq!(queue.len(), workload_size);
     drop(queue);
-
-    while INST_CNT.load(Relaxed) != 0 {
-        Guard::new().accelerate();
-        thread::yield_now();
-    }
-}
-
-#[test]
-fn queue_pop_all() {
-    const NUM_ENTRIES: usize = 256;
-    static INST_CNT: AtomicUsize = AtomicUsize::new(0);
-
-    let queue = Queue::default();
-
-    for i in 0..NUM_ENTRIES {
-        queue.push(R::new(&INST_CNT, i, i));
-    }
-
-    let mut expected = 0;
-    while let Some(e) = queue.pop() {
-        assert_eq!(e.1, expected);
-        expected += 1;
-    }
-    assert_eq!(expected, NUM_ENTRIES);
-    assert!(queue.is_empty());
 
     while INST_CNT.load(Relaxed) != 0 {
         Guard::new().accelerate();

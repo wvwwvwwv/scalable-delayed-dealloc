@@ -26,7 +26,15 @@ pub(super) struct Collector {
     /// Number of operations to trigger an attempt to update the global epoch.
     next_epoch_update: u8,
     /// Whether a private publication or exclusively owned pending work requires this thread to scan.
+    ///
+    /// Prevents delegation on incomplete scans: the first publisher into an empty private bucket
+    /// must complete a scan after publication, since another scanner may have missed the new work.
     scan_obliged: bool,
+    /// Whether the last completed scan observed private work that still needs progress.
+    ///
+    /// Preserves the countdown during rotation but permits delegation on incomplete scans; it
+    /// cannot replace `scan_obliged` in `push`, which must ensure a post-publication scan.
+    has_pending_work: bool,
     /// Slot in the arena allocator.
     arena_slot: u8,
     /// Number of active readers.
@@ -107,6 +115,7 @@ impl Collector {
             epoch: Epoch::from_u8(0),
             next_epoch_update: Self::CADENCE,
             scan_obliged: false,
+            has_pending_work: false,
             arena_slot: u8::MAX,
             num_readers: 0,
             bag: GarbageBag::new(),
@@ -125,6 +134,7 @@ impl Collector {
         self.state.store(Self::INACTIVE, Relaxed);
         self.next_epoch_update = Self::CADENCE;
         self.scan_obliged = false;
+        self.has_pending_work = false;
         self.arena_slot = arena_slot;
     }
 
@@ -292,6 +302,8 @@ impl Collector {
                 && (*this_ptr.as_ptr()).bag.is_empty()
                 && !(*this_ptr.as_ptr()).scan_obliged
             {
+                // Another scanner may take over shared work; do not retain a stale snapshot.
+                (*this_ptr.as_ptr()).has_pending_work = false;
                 Self::CADENCE
             } else {
                 Self::BACKOFF
@@ -451,12 +463,20 @@ impl Collector {
     #[inline]
     fn rotate_bags(this_ptr: NonNull<Self>) {
         unsafe {
-            // Only a completed scan decides whether this collector can go idle: preserve the
-            // countdown.
-            let (link, _) = (*this_ptr.as_ptr()).bag.rotate();
-            (*this_ptr.as_ptr()).next_epoch_update = (*this_ptr.as_ptr())
-                .next_epoch_update
-                .min(Self::CADENCE - 1);
+            let (link, empty) = (*this_ptr.as_ptr()).bag.rotate();
+            // An observed epoch advance satisfies a bare epoch-driving request, but young
+            // private work and mandatory local scans must retain their countdowns.
+            (*this_ptr.as_ptr()).next_epoch_update = if empty
+                && !(*this_ptr.as_ptr()).scan_obliged
+                && !(*this_ptr.as_ptr()).has_pending_work
+            {
+                Self::CADENCE
+            } else {
+                (*this_ptr.as_ptr())
+                    .next_epoch_update
+                    .min(Self::CADENCE - 1)
+            };
+            // Publish the countdown before callbacks so new retirement and acceleration win.
             Self::dealloc(link);
         }
     }
@@ -567,13 +587,15 @@ impl Collector {
                 next_epoch_update = next_epoch_update.min(Self::CADENCE - 1);
             }
 
-            // Clear states here, then merge the reclamation result.
+            // Publish the scan snapshot before callbacks, then merge the reclamation result.
             (*this_ptr.as_ptr()).scan_obliged = false;
+            (*this_ptr.as_ptr()).has_pending_work = has_pending;
             (*this_ptr.as_ptr()).next_epoch_update = next_epoch_update;
             if !begin_ptr.is_null() {
                 let (pending, has_owned_pending) =
                     CollectorRoot::reclaim_private(this_ptr, begin_ptr, end_ptr);
                 (*this_ptr.as_ptr()).scan_obliged |= has_owned_pending;
+                (*this_ptr.as_ptr()).has_pending_work |= pending || has_owned_pending;
                 if pending {
                     Self::set_has_garbage(this_ptr);
                 }
@@ -1185,16 +1207,130 @@ mod tests {
     }
 
     #[test]
-    fn rotate_bags_preserves_scan_countdown() {
-        let mut collector = Collector::new();
-        for countdown in [0, 1, Collector::CADENCE - 1, Collector::CADENCE] {
-            collector.next_epoch_update = countdown;
-            Collector::rotate_bags(NonNull::from(&mut collector));
-            assert_eq!(
-                collector.next_epoch_update,
-                countdown.min(Collector::CADENCE - 1)
-            );
+    fn collector_scan_state() {
+        struct Callback {
+            collector: NonNull<Collector>,
+            link: Link,
         }
+
+        for local_garbage in [false, true] {
+            for scan_obliged in [false, true] {
+                for has_pending_work in [false, true] {
+                    for countdown in [0, 1, Collector::BACKOFF, Collector::CADENCE] {
+                        let mut collector = Collector::new();
+                        let this_ptr = NonNull::from(&mut collector);
+                        if local_garbage {
+                            Collector::collect(this_ptr, DeferredClosure::alloc(|| {}));
+                        }
+                        collector.scan_obliged = scan_obliged;
+                        collector.has_pending_work = has_pending_work;
+                        collector.next_epoch_update = countdown;
+                        Collector::rotate_bags(this_ptr);
+                        assert_eq!(
+                            collector.next_epoch_update,
+                            if local_garbage || scan_obliged || has_pending_work {
+                                countdown.min(Collector::CADENCE - 1)
+                            } else {
+                                Collector::CADENCE
+                            }
+                        );
+                        assert_eq!(collector.scan_obliged, scan_obliged);
+                        assert_eq!(collector.has_pending_work, has_pending_work);
+
+                        // Shared pending work preserves rotation retries but allows delegation.
+                        for found_stale_collector in [false, true] {
+                            collector.has_pending_work = has_pending_work;
+                            Collector::backoff_scan(this_ptr, found_stale_collector);
+                            let must_retry = local_garbage || scan_obliged || found_stale_collector;
+                            assert_eq!(collector.has_pending_work, has_pending_work && must_retry);
+                            assert_eq!(collector.scan_obliged, scan_obliged);
+                            assert_eq!(
+                                collector.next_epoch_update,
+                                if must_retry {
+                                    Collector::BACKOFF
+                                } else {
+                                    Collector::CADENCE
+                                }
+                            );
+                        }
+                        for head in collector.bag.pop_all() {
+                            Collector::dealloc(head);
+                        }
+                        collector.reset(0);
+                        assert!(!collector.has_pending_work);
+                        assert!(!collector.scan_obliged);
+                        assert_eq!(collector.next_epoch_update, Collector::CADENCE);
+                    }
+                }
+            }
+        }
+
+        // Reclamation callbacks must be able to schedule fresh work after rotation goes idle.
+        let mut collector = Collector::new();
+        let this_ptr = NonNull::from(&mut collector);
+        let mut callback = Callback {
+            collector: this_ptr,
+            link: Link::new_unique(|link| {
+                let callback =
+                    unsafe { &*Link::cast::<Callback>(link, offset_of!(Callback, link)) };
+                assert_eq!(
+                    unsafe { (*callback.collector.as_ptr()).next_epoch_update },
+                    Collector::CADENCE
+                );
+                Collector::collect(callback.collector, DeferredClosure::alloc(|| {}));
+                Collector::accelerate(callback.collector);
+            }),
+        };
+        collector.bag.next = &raw mut callback.link;
+        collector.next_epoch_update = Collector::BACKOFF;
+        Collector::rotate_bags(this_ptr);
+        assert_eq!(collector.next_epoch_update, 0);
+        assert!(!collector.bag.is_empty());
+        for head in collector.bag.pop_all() {
+            Collector::dealloc(head);
+        }
+    }
+
+    #[test]
+    fn rotate_bags_preserves_young_shared_work() {
+        let root = CollectorRoot::default();
+        root.collectors.store(
+            Tag::update_tag(null::<Collector>(), Tag::First).cast_mut(),
+            Relaxed,
+        );
+        let mut collector = Collector::new();
+        let this_ptr = NonNull::from(&mut collector);
+        let state = PrivateState::new();
+        root.push_private(ptr::from_ref(&state).cast_mut());
+        let completed = Arc::new(AtomicUsize::new(0));
+        let count = completed.clone();
+        let link = DeferredClosure::alloc(move || {
+            count.fetch_add(1, Relaxed);
+        });
+        state.push_internal(link, link, Epoch::from_u8(0));
+        let (begin, end, has_pending) = root.scan_private(this_ptr, Some(Epoch::from_u8(1)));
+        assert!(has_pending);
+        let (pending, owned) = CollectorRoot::reclaim_private(this_ptr, begin, end);
+        assert!(!pending && !owned);
+        collector.has_pending_work = has_pending || pending || owned;
+        collector.next_epoch_update = Collector::CADENCE - 1;
+        Collector::rotate_bags(this_ptr);
+        assert!(collector.bag.is_empty());
+        assert!(!collector.scan_obliged);
+        assert_eq!(collector.next_epoch_update, Collector::CADENCE - 1);
+        assert_eq!(completed.load(Relaxed), 0);
+
+        let (begin, end, _) = root.scan_private(this_ptr, Some(Epoch::from_u8(3)));
+        assert_eq!(
+            CollectorRoot::reclaim_private(this_ptr, begin, end),
+            (false, false)
+        );
+        assert_eq!(completed.load(Relaxed), 1);
+        let (_, _, has_pending) = root.scan_private(this_ptr, None);
+        assert!(!has_pending);
+        collector.has_pending_work = has_pending;
+        Collector::rotate_bags(this_ptr);
+        assert_eq!(collector.next_epoch_update, Collector::CADENCE);
     }
 
     #[test]
