@@ -49,6 +49,79 @@ static_assertions::assert_not_impl_any!(Stack<Rc<String>>: Send, Sync, FromItera
 static_assertions::assert_impl_all!(Stack<String>: Send, Sync, UnwindSafe);
 static_assertions::assert_not_impl_any!(Stack<*const String>: Send, Sync);
 
+thread_local! {
+    // Disarmed before raising a panic, so cleanup cannot trigger a second panic.
+    static PANIC_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Emulates an allocation-boundary unwind without unwinding through `GlobalAlloc`.
+pub(crate) fn emulate_panic() {
+    PANIC_AFTER.with(|remaining| {
+        if let Some(count) = remaining.get() {
+            remaining.set(count.checked_sub(1));
+            assert_ne!(count, 0, "emulated panic");
+        }
+    });
+}
+
+#[test]
+fn ebr_panic() {
+    struct Payload(Arc<AtomicUsize>);
+    impl Payload {
+        fn new(live: &Arc<AtomicUsize>) -> Self {
+            live.fetch_add(1, Relaxed);
+            Self(live.clone())
+        }
+    }
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Relaxed);
+            emulate_panic();
+        }
+    }
+
+    for private in [false, true] {
+        // Two owner allocations, collector initialization, optional private-state
+        // initialization, and two payload destructors.
+        for panic_at in 0..if private { 6 } else { 5 } {
+            thread::spawn(move || {
+                let live = Arc::new(AtomicUsize::new(0));
+                PANIC_AFTER.with(|remaining| remaining.set(Some(panic_at)));
+                let result = catch_unwind(|| {
+                    let collector = PrivateCollector::new();
+                    let shared = Shared::new(Payload::new(&live));
+                    let owned = Owned::new(Payload::new(&live));
+                    let guard = Guard::new();
+                    if private {
+                        unsafe {
+                            assert!(collector.collect_shared(shared, &guard));
+                            collector.collect_owned(owned, &guard);
+                        }
+                        drop(collector);
+                    } else {
+                        drop(shared);
+                        drop(owned);
+                        // No guarded pointers escape this test, so immediate cleanup is safe.
+                        assert!(Collector::clear::<false>(Collector::current().as_ptr()));
+                    }
+                });
+                let remaining = PANIC_AFTER.with(|remaining| remaining.replace(None));
+                assert!(remaining.is_none());
+                drop(result);
+                assert!(Collector::clear::<false>(Collector::current().as_ptr()));
+                assert_eq!(live.load(Relaxed), 0);
+
+                drop(Shared::new(Payload::new(&live)));
+                drop(Owned::new(Payload::new(&live)));
+                assert!(Collector::clear::<false>(Collector::current().as_ptr()));
+                assert_eq!(live.load(Relaxed), 0);
+            })
+            .join()
+            .unwrap();
+        }
+    }
+}
+
 struct A(AtomicUsize, usize, &'static AtomicBool);
 impl Drop for A {
     fn drop(&mut self) {

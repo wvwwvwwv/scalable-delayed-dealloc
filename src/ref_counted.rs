@@ -19,6 +19,8 @@ impl<T> RefCounted<T> {
     /// Creates a new [`RefCounted`] that allows ownership sharing.
     #[inline]
     pub(super) fn new_shared<F: FnOnce() -> T>(f: F) -> NonNull<RefCounted<T>> {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
         let mut allocation = Box::<Self>::new_uninit();
         allocation.write(Self {
             instance: f(),
@@ -32,6 +34,8 @@ impl<T> RefCounted<T> {
     /// Creates a uniquely owned [`RefCounted`] whose link becomes queue linkage on retirement.
     #[inline]
     pub(super) fn new_unique<F: FnOnce() -> T>(f: F) -> NonNull<RefCounted<T>> {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
         let mut allocation = Box::<Self>::new_uninit();
         allocation.write(Self {
             instance: f(),

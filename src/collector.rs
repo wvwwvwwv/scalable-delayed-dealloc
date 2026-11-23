@@ -428,6 +428,8 @@ impl Collector {
     /// Allocates a new [`Collector`] instance.
     #[inline]
     fn alloc() -> NonNull<Self> {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
         let ptr = arena::acquire_collector();
         Self::push(ptr);
         unsafe { NonNull::new_unchecked(ptr) }
@@ -864,6 +866,8 @@ impl PrivateState {
 
     /// Allocates and publishes a private state under the caller's live guard.
     pub(super) fn register(collector: NonNull<Collector>) -> *mut Self {
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
         let ptr = arena::acquire_private_state();
         let cleanup = Defer::new(ptr, arena::release_private_state);
         let state = unsafe { &*ptr };

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.10.4
+
+* Harden user-code panic handling.
+
 ## 4.10.3
 
 * Optimize collector scan retries under contention.

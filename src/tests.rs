@@ -2,4 +2,4 @@
 mod models;
 
 #[cfg(not(feature = "loom"))]
-mod unit_tests;
+pub(super) mod unit_tests;

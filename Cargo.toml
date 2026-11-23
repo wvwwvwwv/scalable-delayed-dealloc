@@ -2,7 +2,7 @@
 name = "sdd"
 description = "Scalable lock-free delayed memory reclaimer"
 documentation = "https://docs.rs/sdd"
-version = "4.10.3"
+version = "4.10.4"
 authors = ["wvwwvwwv <wvwwvwwv@proton.me>"]
 edition = "2024"
 rust-version = "1.85.0"
@@ -12,7 +12,7 @@ categories = ["concurrency", "data-structures", "memory-management"]
 keywords = ["concurrent", "epoch", "garbage", "lock-free", "memory"]
 
 [workspace]
-members = [".", "examples", "extended_tests"]
+members = [".", "examples"]
 
 [dependencies]
 loom = { version = "0.7", optional = true }
