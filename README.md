@@ -1,6 +1,7 @@
 # Scalable Delayed Dealloc
 
 [![Cargo](https://img.shields.io/crates/v/sdd)](https://crates.io/crates/sdd)
+[![SDD](https://github.com/wvwwvwwv/scalable-delayed-dealloc/actions/workflows/sdd.yml/badge.svg)](https://github.com/wvwwvwwv/scalable-delayed-dealloc/actions/workflows/sdd.yml)
 ![Crates.io](https://img.shields.io/crates/l/sdd)
 
 A scalable lock-free delayed memory reclaimer that emulates garbage collection by tracking memory reachability.
@@ -225,6 +226,6 @@ assert_eq!(stack.pop().map(|e| **e), Some(1));
 assert!(stack.pop().is_none());
 ```
 
-## [Changelog](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/src/branch/main/CHANGELOG.md)
+## [Changelog](CHANGELOG.md)
 
 [^1]: Dropping a `PrivateCollector` may wait for ongoing destruction to finish.
