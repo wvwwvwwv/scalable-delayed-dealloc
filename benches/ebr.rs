@@ -3,7 +3,7 @@ use std::time::Duration;
 use std::{thread, time::Instant};
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use sdd::{Guard, Owned, PrivateCollector, Shared};
+use sdd::{Guard, Owned, PrivateCollector};
 
 fn guard_accelerate(c: &mut Criterion) {
     // The outer guard keeps acceleration from triggering a full scan.
@@ -43,32 +43,6 @@ fn guard_traversal_64(c: &mut Criterion) {
     c.bench_function("EBR: traverse 256 collectors", |b| {
         b.iter_custom(|n| test_traverse(256, n))
     });
-}
-
-fn owned_allocate(c: &mut Criterion) {
-    c.bench_function("Owned: allocate", |b| {
-        b.iter(|| {
-            let owned = Owned::new([0u64; 8]);
-            drop(owned);
-        })
-    });
-
-    for _ in 0..4 {
-        Guard::new().accelerate();
-    }
-}
-
-fn shared_allocate(c: &mut Criterion) {
-    c.bench_function("Shared: allocate", |b| {
-        b.iter(|| {
-            let shared = Shared::new([0u64; 8]);
-            drop(shared);
-        })
-    });
-
-    for _ in 0..4 {
-        Guard::new().accelerate();
-    }
 }
 
 fn collector_parallel_scan(c: &mut Criterion) {
@@ -241,10 +215,8 @@ criterion_group!(
     guard_superposed,
     guard_traversal_8,
     guard_traversal_64,
-    owned_allocate,
     collector_parallel_scan,
     private_collector_push,
     private_collector_parallel_retire,
-    shared_allocate,
 );
 criterion_main!(ebr);
