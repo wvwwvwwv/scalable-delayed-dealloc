@@ -1,9 +1,5 @@
 # Changelog
 
-## 4.10.5
-
-* Exclude benchmark tests from the package.
-
 ## 4.10.4
 
 * Harden user-code panic handling.
