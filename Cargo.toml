@@ -3,16 +3,13 @@ name = "sdd"
 description = "Scalable lock-free delayed memory reclaimer"
 documentation = "https://docs.rs/sdd"
 version = "4.10.4"
-authors = ["wvwwvwwv <wvwwvwwv@proton.me>"]
+authors = ["wvwwvwwv <wvwwvwwv@me.com>"]
 edition = "2024"
 rust-version = "1.85.0"
 repository = "https://github.com/wvwwvwwv/scalable-delayed-dealloc"
 license = "Apache-2.0"
 categories = ["concurrency", "data-structures", "memory-management"]
 keywords = ["concurrent", "epoch", "garbage", "lock-free", "memory"]
-
-[workspace]
-members = [".", "examples"]
 
 [dependencies]
 loom = { version = "0.7", optional = true }
