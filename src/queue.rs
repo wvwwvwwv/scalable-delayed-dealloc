@@ -505,10 +505,12 @@ impl<T: Clone> Clone for Queue<T> {
     fn clone(&self) -> Self {
         let self_clone = Self::default();
         let guard = Guard::new();
-        let mut current = self.oldest.load(Acquire, &guard);
+        let mut current = self.iter(&guard).current;
         while let Some(entry) = current.as_ref() {
             let next = entry.next_ptr(Acquire, &guard);
-            let _result = self_clone.push_if_internal((**entry).clone(), |_| true, &guard);
+            if !entry.is_deleted(Relaxed) {
+                let _result = self_clone.push_if_internal((**entry).clone(), |_| true, &guard);
+            }
             current = next;
         }
         self_clone

@@ -484,21 +484,23 @@ impl<T: Clone> Clone for Stack<T> {
     fn clone(&self) -> Self {
         let self_clone = Self::default();
         let guard = Guard::new();
-        let mut current = self.newest.load(Acquire, &guard);
+        let mut current = self.iter(&guard).current;
         let mut oldest: Option<Shared<LinkedEntry<T>>> = None;
         while let Some(entry) = current.as_ref() {
-            let new_entry =
-                unsafe { Shared::new_with_unchecked(|| LinkedEntry::new((**entry).clone())) };
-            if let Some(oldest) = oldest.take() {
-                oldest
-                    .next()
-                    .swap((Some(new_entry.clone()), Tag::None), Acquire);
-            } else {
-                self_clone
-                    .newest
-                    .swap((Some(new_entry.clone()), Tag::None), Acquire);
+            if !entry.is_deleted(Relaxed) {
+                let new_entry =
+                    unsafe { Shared::new_with_unchecked(|| LinkedEntry::new((**entry).clone())) };
+                if let Some(oldest) = oldest.take() {
+                    oldest
+                        .next()
+                        .swap((Some(new_entry.clone()), Tag::None), Acquire);
+                } else {
+                    self_clone
+                        .newest
+                        .swap((Some(new_entry.clone()), Tag::None), Acquire);
+                }
+                oldest.replace(new_entry);
             }
-            oldest.replace(new_entry);
             current = entry.next_ptr(Acquire, &guard);
         }
         self_clone

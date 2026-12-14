@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.10.5
+
+* Fix `Queue::clone` and `Stack::clone` to correctly skip some logically deleted entries.
+* Fix linked-list traversal failing to skip some logically deleted entries.
+
 ## 4.10.4
 
 * Harden user-code panic handling.

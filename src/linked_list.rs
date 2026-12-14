@@ -211,8 +211,7 @@ pub trait LinkedList: Sized {
     /// ```
     #[inline]
     fn is_deleted(&self, order: Ordering) -> bool {
-        let tag = self.link_ref().tag(order);
-        tag == Tag::Second || tag == Tag::Both
+        is_deleted(self.link_ref().tag(order))
     }
 
     /// Inserts the given entry immediately after `self` and returns a pointer to the entry.
@@ -264,7 +263,7 @@ pub trait LinkedList: Sized {
 
         loop {
             let tag = next_ptr.tag();
-            if tag == Tag::Second || tag == Tag::Both {
+            if is_deleted(tag) {
                 break;
             }
 
@@ -507,6 +506,12 @@ impl<T: PartialEq> PartialEq for LinkedEntry<T> {
     }
 }
 
+/// Returns whether the [`Tag`] represents a deleted state.
+#[inline]
+const fn is_deleted(tag: Tag) -> bool {
+    matches!(tag, Tag::Second | Tag::Both)
+}
+
 /// Recursively cleans up the linked list starting from the supplied head.
 fn next_ptr_recursive<'g, T: LinkedList>(
     head: &T,
@@ -521,7 +526,7 @@ fn next_ptr_recursive<'g, T: LinkedList>(
         let next_valid_ptr = loop {
             if let Some(next_ref) = next_ptr.as_ref() {
                 let next_next_ptr = next_ref.link_ref().load(order, guard);
-                if next_next_ptr.tag() != Tag::Second {
+                if !is_deleted(next_next_ptr.tag()) {
                     break next_ptr;
                 }
                 if depth != 0 {

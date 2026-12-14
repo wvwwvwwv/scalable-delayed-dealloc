@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::collector::Collector;
 use crate::link::Link;
 use crate::{
-    AtomicOwned, AtomicRaw, AtomicShared, Bag, Guard, Owned, PrivateCollector, Ptr, Queue, RawPtr,
-    Shared, Stack, Tag, bag,
+    AtomicOwned, AtomicRaw, AtomicShared, Bag, Guard, LinkedList, Owned, PrivateCollector, Ptr,
+    Queue, RawPtr, Shared, Stack, Tag, bag,
 };
 
 static_assertions::assert_impl_all!(PrivateCollector: RefUnwindSafe, Send, Sync, UnwindSafe);
@@ -1804,6 +1804,63 @@ fn queue_clone() {
             assert_eq!(queue.pop().map(|entry| **entry), Some(value));
         }
         assert!(queue.pop().is_none());
+    }
+}
+
+#[test]
+fn linked_list_traversal() {
+    #[derive(Default)]
+    struct Node(AtomicShared<Node>, usize);
+    impl LinkedList for Node {
+        fn link_ref(&self) -> &AtomicShared<Self> {
+            &self.0
+        }
+    }
+
+    for length in [1, 3, 70] {
+        for tag in [Tag::None, Tag::First, Tag::Second, Tag::Both] {
+            let guard = Guard::new();
+            let head = Node::default();
+            let tail = Shared::new(Node(AtomicShared::null(), length));
+            assert!(head.push_back(tail.clone(), false, Relaxed, &guard).is_ok());
+            let entries: Vec<_> = (0..length)
+                .rev()
+                .map(|value| {
+                    let entry = Shared::new(Node(AtomicShared::null(), value));
+                    assert!(
+                        head.push_back(entry.clone(), false, Relaxed, &guard)
+                            .is_ok()
+                    );
+                    entry
+                })
+                .collect();
+            for entry in &entries {
+                assert!(
+                    entry
+                        .link_ref()
+                        .update_tag_if(tag, |_| true, Relaxed, Relaxed, &guard)
+                );
+                assert_eq!(
+                    entry.is_deleted(Relaxed),
+                    matches!(tag, Tag::Second | Tag::Both)
+                );
+            }
+            assert!(head.mark(Relaxed));
+            let expected = if matches!(tag, Tag::Second | Tag::Both) {
+                length
+            } else {
+                0
+            };
+            assert_eq!(head.next_ptr(Relaxed, &guard).as_ref().unwrap().1, expected);
+            assert_eq!(head.next_shared(Relaxed, &guard).unwrap().1, expected);
+            assert!(head.is_marked(Relaxed));
+            assert!(tail.delete_self(Relaxed));
+            if matches!(tag, Tag::Second | Tag::Both) {
+                assert!(head.next_ptr(Relaxed, &guard).is_null());
+                assert!(head.next_shared(Relaxed, &guard).is_none());
+                assert!(head.is_marked(Relaxed));
+            }
+        }
     }
 }
 
