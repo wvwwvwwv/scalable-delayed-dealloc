@@ -172,6 +172,27 @@ fn private_collector_parallel_retire(c: &mut Criterion) {
     }
 }
 
+fn private_collector_idle_scan(c: &mut Criterion) {
+    let mut group = c.benchmark_group("PrivateCollector: idle scan");
+    for count in [0, 16, 256, 1024] {
+        group.bench_with_input(BenchmarkId::from_parameter(count), &count, |b, &count| {
+            let collectors: Vec<_> = (0..count)
+                .map(|_| {
+                    let collector = PrivateCollector::new();
+                    unsafe { collector.collect_owned(Owned::new(()), &Guard::new()) };
+                    collector
+                })
+                .collect();
+            for _ in 0..32 {
+                Guard::new().accelerate();
+            }
+            b.iter(|| Guard::new().accelerate());
+            std::hint::black_box(&collectors);
+        });
+    }
+    group.finish();
+}
+
 fn test_traverse(n: usize, iter: u64) -> Duration {
     let barrier = Arc::new(Barrier::new(n + 1));
     let mut threads = Vec::with_capacity(n);
@@ -218,5 +239,6 @@ criterion_group!(
     collector_parallel_scan,
     private_collector_push,
     private_collector_parallel_retire,
+    private_collector_idle_scan,
 );
 criterion_main!(ebr);

@@ -427,20 +427,23 @@ impl<T> Stack<T> {
         }
 
         let mut new_entry = unsafe { Shared::new_with_unchecked(|| LinkedEntry::new(val)) };
+        // Reuse the reference returned by failed CAS attempts.
+        let mut candidate = new_entry.clone();
         loop {
             new_entry
                 .next()
                 .swap((newest_ptr.get_shared(), Tag::None), Acquire);
             let result = self.newest.compare_exchange(
                 newest_ptr,
-                (Some(new_entry.clone()), Tag::None),
+                (Some(candidate), Tag::None),
                 AcqRel,
                 Acquire,
                 guard,
             );
             match result {
                 Ok(_) => return Ok(new_entry),
-                Err((_, actual_ptr)) => {
+                Err((passed, actual_ptr)) => {
+                    candidate = unsafe { passed.unwrap_unchecked() };
                     newest_ptr = self.cleanup_newest(actual_ptr, guard);
                     if !cond(newest_ptr.as_ref()) {
                         // The condition is not met.
@@ -450,7 +453,8 @@ impl<T> Stack<T> {
             }
         }
 
-        // Extract the value from the temporary entry.
+        // Release the pending publication reference before extracting the unique value.
+        drop(candidate);
         Err(unsafe { new_entry.get_mut().unwrap_unchecked().take_inner() })
     }
 

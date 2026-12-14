@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::{Arc, Mutex};
 
 use loom::sync::atomic::{AtomicBool, AtomicUsize};
@@ -104,5 +104,36 @@ fn private_collector() {
         let private_collector = thread.join().unwrap();
         drop(private_collector);
         assert_eq!(drop_count.load(Relaxed), 1);
+    });
+}
+
+#[test]
+fn private_scan() {
+    loom::model(|| {
+        let dirty = Arc::new(AtomicBool::new(false));
+        let published = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+        let completed = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+        let writers: Vec<_> = (0..2)
+            .map(|index| {
+                let dirty = dirty.clone();
+                let published = published.clone();
+                let completed = completed.clone();
+                spawn(move || {
+                    published[index].store(true, Relaxed);
+                    // Coalescing must retain both publishers' releases, not only the last.
+                    dirty.fetch_or(true, Release);
+                    completed[index].store(true, Relaxed);
+                })
+            })
+            .collect();
+        // Relaxed completion observations intentionally provide no acquire edge for data.
+        if completed[0].load(Relaxed) && completed[1].load(Relaxed) && dirty.load(Acquire) {
+            assert!(dirty.swap(false, Acquire));
+            assert!(published[0].load(Relaxed));
+            assert!(published[1].load(Relaxed));
+        }
+        for writer in writers {
+            writer.join().unwrap();
+        }
     });
 }

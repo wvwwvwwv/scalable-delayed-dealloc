@@ -394,32 +394,31 @@ impl<T> Queue<T> {
         mut cond: F,
         guard: &Guard,
     ) -> Result<Shared<LinkedEntry<T>>, T> {
-        let mut newest_ptr = self.newest.load(Acquire, guard);
-        if newest_ptr.is_null() {
-            // Traverse from the oldest.
-            newest_ptr = self.oldest.load(Acquire, guard);
-        }
-        newest_ptr = Self::traverse(newest_ptr, guard);
-
+        let mut newest_ptr = self.find_newest(guard);
         if !cond(newest_ptr.as_ref()) {
-            // The condition is not met.
             return Err(val);
         }
 
         let mut new_entry = unsafe { Shared::new_with_unchecked(|| LinkedEntry::new(val)) };
+        let mut candidate = new_entry.clone();
         loop {
             let result = if let Some(newest_entry) = newest_ptr.as_ref() {
-                newest_entry.next().compare_exchange(
-                    Ptr::null(),
-                    (Some(new_entry.clone()), Tag::None),
-                    AcqRel,
-                    Acquire,
-                    guard,
-                )
+                let next = newest_entry.next().load(Acquire, guard);
+                if !next.is_null() || matches!(next.tag(), Tag::Second | Tag::Both) {
+                    Err((Some(candidate), next))
+                } else {
+                    newest_entry.next().compare_exchange(
+                        next,
+                        (Some(candidate), next.tag()),
+                        AcqRel,
+                        Acquire,
+                        guard,
+                    )
+                }
             } else {
                 self.oldest.compare_exchange(
                     newest_ptr,
-                    (Some(new_entry.clone()), Tag::None),
+                    (Some(candidate), Tag::None),
                     AcqRel,
                     Acquire,
                     guard,
@@ -435,26 +434,53 @@ impl<T> Queue<T> {
                     }
                     return Ok(new_entry);
                 }
-                Err((_, actual_ptr)) => {
-                    newest_ptr = if actual_ptr.tag() == Tag::First {
-                        self.cleanup_oldest(guard)
-                    } else if actual_ptr.is_null() {
-                        self.oldest.load(Acquire, guard)
-                    } else {
-                        actual_ptr
-                    };
-                    newest_ptr = Self::traverse(newest_ptr, guard);
-
+                Err((passed, _)) => {
+                    candidate = unsafe { passed.unwrap_unchecked() };
+                    newest_ptr = self.find_newest(guard);
                     if !cond(newest_ptr.as_ref()) {
-                        // The condition is not met.
                         break;
                     }
                 }
             }
         }
 
-        // Extract the value from the temporary entry.
+        drop(candidate);
         Err(unsafe { new_entry.get_mut().unwrap_unchecked().take_inner() })
+    }
+
+    /// Finds the newest entry.
+    fn find_newest<'g>(&self, guard: &'g Guard) -> Ptr<'g, LinkedEntry<T>> {
+        let hint = self.newest.load(Acquire, guard);
+        let mut current = hint;
+        let mut update_newest = current
+            .as_ref()
+            .is_some_and(|entry| entry.is_deleted(Relaxed));
+        if current.is_null() || update_newest {
+            current = self.cleanup_oldest(guard);
+        }
+        loop {
+            if current.is_null() {
+                return current;
+            }
+            let newest = Self::traverse(current, guard);
+            if newest
+                .as_ref()
+                .is_some_and(|entry| !entry.is_deleted(Relaxed))
+            {
+                if update_newest {
+                    let _ = self.newest.compare_exchange(
+                        hint,
+                        (newest.get_shared(), Tag::None),
+                        AcqRel,
+                        Acquire,
+                        guard,
+                    );
+                }
+                return newest;
+            }
+            update_newest = true;
+            current = self.cleanup_oldest(guard);
+        }
     }
 
     /// Cleans up logically removed entries that are attached to `oldest`.
@@ -485,18 +511,31 @@ impl<T> Queue<T> {
         oldest_ptr
     }
 
-    /// Traverses the linked list to the end.
+    /// Traverses forward, retaining the last live entry to unlink a deleted suffix.
     #[inline]
     fn traverse<'g>(start: Ptr<'g, LinkedEntry<T>>, guard: &'g Guard) -> Ptr<'g, LinkedEntry<T>> {
         let mut current = start;
+        let mut last = Ptr::null();
         while let Some(entry) = current.as_ref() {
             let next = entry.next_ptr(Acquire, guard);
+            if !entry.is_deleted(Relaxed) {
+                last = current;
+            }
             if next.is_null() {
+                if last != current {
+                    if let Some(prev) = last.as_ref() {
+                        let next = prev.next_ptr(Acquire, guard);
+                        if !next.is_null() {
+                            current = next;
+                            continue;
+                        }
+                    }
+                }
                 break;
             }
             current = next;
         }
-        current
+        last
     }
 }
 

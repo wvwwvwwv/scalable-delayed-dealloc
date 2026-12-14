@@ -1186,6 +1186,49 @@ fn private_collector_batch_exact_once() {
 }
 
 #[test]
+fn private_collector_wakes_after_idle_scan() {
+    let collector = PrivateCollector::new();
+    let dropped = Arc::new(AtomicUsize::new(0));
+    unsafe {
+        collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &Guard::new());
+    }
+    accelerate_until_private_drops(&dropped, 1);
+    for _ in 0..16 {
+        Guard::new().accelerate();
+    }
+    thread::scope(|scope| {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let collector = &collector;
+        let dropped = &dropped;
+        scope.spawn(move || {
+            unsafe {
+                collector
+                    .collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &Guard::new());
+            }
+            ready_tx.send(()).unwrap();
+            finish_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while dropped.load(Relaxed) != 2 {
+            assert!(std::time::Instant::now() < deadline);
+            Guard::new().accelerate();
+            thread::yield_now();
+        }
+        finish_tx.send(()).unwrap();
+    });
+    for _ in 0..16 {
+        Guard::new().accelerate();
+    }
+    unsafe {
+        collector.collect_owned(Owned::new(PrivateDropCount(dropped.clone())), &Guard::new());
+    }
+    accelerate_until_private_drops(&dropped, 3);
+    drop(collector);
+}
+
+#[test]
 fn private_collector_epoch_wraparound() {
     let collector = PrivateCollector::new();
     let dropped = Arc::new(AtomicUsize::new(0));
@@ -1789,6 +1832,104 @@ fn bag_mpsc() {
         assert!(bag7.is_empty());
     }
     assert_eq!(INST_CNT.load(Relaxed), 0);
+}
+
+#[test]
+fn queue_push_tagged_tail() {
+    for prefix in [false, true] {
+        for tag in [Tag::None, Tag::First, Tag::Second, Tag::Both] {
+            let queue = Queue::new();
+            if prefix {
+                queue.push(0);
+            }
+            let tail = queue.push(1);
+            let guard = Guard::new();
+            assert!(
+                tail.link_ref()
+                    .update_tag_if(tag, |_| true, Relaxed, Relaxed, &guard)
+            );
+            let deleted = matches!(tag, Tag::Second | Tag::Both);
+            let mut calls = 0;
+            assert!(
+                queue
+                    .push_if(2, |entry| {
+                        calls += 1;
+                        assert!(calls < 4, "insertion revisited an unchanged tail");
+                        assert_eq!(
+                            entry.map(|entry| **entry),
+                            if deleted {
+                                if prefix { Some(0) } else { None }
+                            } else {
+                                Some(1)
+                            }
+                        );
+                        true
+                    })
+                    .is_ok()
+            );
+            if tag == Tag::First {
+                assert!(tail.is_marked(Relaxed), "append discarded the tail's mark");
+            }
+            queue.push(3);
+            if prefix {
+                assert_eq!(queue.pop().map(|entry| **entry), Some(0));
+            }
+            if !deleted {
+                assert_eq!(queue.pop().map(|entry| **entry), Some(1));
+            }
+            assert_eq!(queue.pop().map(|entry| **entry), Some(2));
+            assert_eq!(queue.pop().map(|entry| **entry), Some(3));
+            assert!(queue.pop().is_none());
+        }
+    }
+}
+
+#[test]
+fn queue_find_newest() {
+    for length in [1, 3, 70] {
+        let queue = Queue::new();
+        queue.push(0);
+        let predecessor = queue.push(1);
+        assert!(predecessor.mark(Relaxed));
+        let deleted: Vec<_> = (0..length).map(|value| queue.push(value + 2)).collect();
+        for entry in &deleted {
+            assert!(entry.delete_self(Relaxed));
+        }
+        // Rejected pushes still perform tail lookup and cleanup without inserting a value.
+        for _ in 0..3 {
+            let mut calls = 0;
+            assert_eq!(
+                queue
+                    .push_if(99, |entry| {
+                        calls += 1;
+                        assert!(std::ptr::eq(entry.unwrap(), predecessor.as_ptr()));
+                        false
+                    })
+                    .unwrap_err(),
+                99
+            );
+            assert_eq!(calls, 1);
+            let guard = Guard::new();
+            // Inspect the raw forward link: next_ptr would perform cleanup itself.
+            assert!(predecessor.link_ref().load(Acquire, &guard).is_null());
+            assert!(predecessor.is_marked(Relaxed));
+        }
+        queue.push(100);
+        for value in [0, 1, 100] {
+            assert_eq!(queue.pop().map(|entry| **entry), Some(value));
+        }
+        assert!(queue.pop().is_none());
+    }
+}
+
+#[test]
+fn queue_push_if_empty() {
+    let queue = Queue::new();
+    let entry = queue.push(1);
+    assert!(entry.delete_self(Relaxed));
+    assert!(queue.push_if(2, |entry| entry.is_none()).is_ok());
+    assert_eq!(queue.pop().map(|entry| **entry), Some(2));
+    assert!(queue.is_empty());
 }
 
 #[test]

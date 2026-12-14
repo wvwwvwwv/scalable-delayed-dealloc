@@ -56,6 +56,10 @@ pub(super) struct CollectorRoot {
     collectors: AtomicPtr<Collector>,
     /// Private-state list head. Insertion is lock-free; removal uses the collector-chain lock.
     private_states: AtomicPtr<PrivateState>,
+    /// Flag indicating if there was a private state change.
+    private_dirty: AtomicBool,
+    /// Flag indicating that the last private state scan left unfinished work.
+    private_pending: AtomicBool,
     /// Fallback linked list of retired instances.
     fallback: AtomicPtr<Link>,
 }
@@ -695,7 +699,10 @@ impl CollectorRoot {
                 .private_states
                 .compare_exchange_weak(current, ptr, Release, Relaxed)
             {
-                Ok(_) => return,
+                Ok(_) => {
+                    self.private_dirty.fetch_or(true, Release);
+                    return;
+                }
                 Err(actual) => current = actual,
             }
         }
@@ -713,6 +720,15 @@ impl CollectorRoot {
             Tag::into_tag(self.collectors.load(Relaxed)),
             Tag::First | Tag::Both
         ));
+
+        let is_dirty = self.private_dirty.load(Acquire);
+        if epoch.is_some() && !is_dirty && !self.private_pending.load(Relaxed) {
+            // Return early if there is nothing to reclaim.
+            return (null_mut(), null_mut(), false);
+        }
+        if is_dirty {
+            self.private_dirty.swap(false, Acquire);
+        }
 
         let mut current = self.private_states.load(Acquire);
         let mut prev: *mut PrivateState = null_mut();
@@ -766,6 +782,7 @@ impl CollectorRoot {
             prev = current;
             current = next;
         }
+        self.private_pending.store(has_pending, Relaxed);
         (begin_ptr, end_ptr, has_pending)
     }
 
@@ -899,13 +916,15 @@ impl PrivateState {
             self.collector.store(null_mut(), Release);
         }
         if self.push_internal(head, tail, guard.epoch()) {
+            // Let future scanners see the new work.
+            GLOBAL_ROOT.private_dirty.fetch_or(true, Release);
             // The first pusher must complete a scan even if this state is already shared.
             unsafe { (*collector.as_ptr()).scan_obliged = true };
             Collector::set_has_garbage(collector);
         }
     }
 
-    /// Drains and marks an exclusively owned state closed without requiring a live guard.
+    /// Drains and marks an exclusively owned state closed.
     pub(super) fn close(state: *mut Self) {
         {
             let state = unsafe { &*state };
@@ -922,6 +941,8 @@ impl PrivateState {
             state.has_queued.store(false, Release);
         }
         unsafe { (*state).closed.store(true, Release) };
+        GLOBAL_ROOT.private_dirty.fetch_or(true, Release);
+        mark_scan_enforced();
     }
 
     /// Inserts a retired chain into an epoch bucket without locking.
@@ -1182,6 +1203,8 @@ static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
     epoch: AtomicU8::new(0),
     collectors: AtomicPtr::new(null_mut()),
     private_states: AtomicPtr::new(null_mut()),
+    private_dirty: AtomicBool::new(false),
+    private_pending: AtomicBool::new(false),
     fallback: AtomicPtr::new(null_mut()),
 };
 
@@ -1296,6 +1319,75 @@ mod tests {
         for head in collector.bag.pop_all() {
             Collector::dealloc(head);
         }
+    }
+
+    #[test]
+    fn private_scan_idle_notifications() {
+        let root = CollectorRoot::default();
+        root.collectors.store(
+            Tag::update_tag(null::<Collector>(), Tag::First).cast_mut(),
+            Relaxed,
+        );
+        let mut collector = Collector::new();
+        let this_ptr = NonNull::from(&mut collector);
+        let state = PrivateState::new();
+        root.push_private(ptr::from_ref(&state).cast_mut());
+        assert!(root.private_dirty.load(Relaxed));
+        assert_eq!(
+            root.scan_private(this_ptr, Some(Epoch::from_u8(0))),
+            (null_mut(), null_mut(), false)
+        );
+        assert!(!root.private_dirty.load(Relaxed));
+        assert!(!root.private_pending.load(Relaxed));
+
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let count = dropped.clone();
+        let link = DeferredClosure::alloc(move || {
+            count.fetch_add(1, Relaxed);
+        });
+        state.push_internal(link, link, Epoch::from_u8(0));
+        // Local test roots receive the same post-publication notification as GLOBAL_ROOT.
+        root.private_dirty.store(true, Release);
+        for epoch in [1, 2, 3] {
+            let (begin, end, pending) = root.scan_private(this_ptr, Some(Epoch::from_u8(epoch)));
+            assert!(pending);
+            assert!(root.private_pending.load(Relaxed));
+            assert!(!root.private_dirty.load(Relaxed));
+            assert_eq!(
+                CollectorRoot::reclaim_private(this_ptr, begin, end),
+                (false, false)
+            );
+            assert_eq!(dropped.load(Relaxed), usize::from(epoch == 3));
+        }
+        assert_eq!(
+            root.scan_private(this_ptr, Some(Epoch::from_u8(4))),
+            (null_mut(), null_mut(), false)
+        );
+        assert!(!root.private_pending.load(Relaxed));
+        // Idle scans preserve the registered empty state and need no traversal.
+        assert_eq!(
+            root.scan_private(this_ptr, Some(Epoch::from_u8(5))),
+            (null_mut(), null_mut(), false)
+        );
+        assert_eq!(
+            root.private_states.load(Relaxed),
+            ptr::from_ref(&state).cast_mut()
+        );
+
+        PrivateState::close(ptr::from_ref(&state).cast_mut());
+        // Without a notification, the cached idle fast path must not walk the list.
+        assert_eq!(
+            root.scan_private(this_ptr, Some(Epoch::from_u8(6))),
+            (null_mut(), null_mut(), false)
+        );
+        assert!(!root.private_states.load(Relaxed).is_null());
+        root.private_dirty.store(true, Release);
+        assert_eq!(
+            root.scan_private(this_ptr, Some(Epoch::from_u8(7))),
+            (null_mut(), null_mut(), false)
+        );
+        assert!(root.private_states.load(Relaxed).is_null());
+        assert_eq!(retired_count(this_ptr), 1);
     }
 
     #[test]

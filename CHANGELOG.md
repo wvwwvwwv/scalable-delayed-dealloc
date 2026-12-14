@@ -3,7 +3,8 @@
 ## 4.10.5
 
 * Fix `Queue::clone` and `Stack::clone` to correctly skip some logically deleted entries.
-* Fix linked-list traversal failing to skip some logically deleted entries.
+* Fix `Queue::push*` deadlock when the tail is externally deleted.
+* Fix `LinkedList` traversal failing to skip some logically deleted entries.
 
 ## 4.10.4
 
