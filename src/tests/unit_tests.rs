@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -50,11 +52,11 @@ static_assertions::assert_impl_all!(Stack<String>: Send, Sync, UnwindSafe);
 static_assertions::assert_not_impl_any!(Stack<*const String>: Send, Sync);
 
 thread_local! {
-    // Disarmed before raising a panic, so cleanup cannot trigger a second panic.
-    static PANIC_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    // Disarmed before a panic to avoid triggering a second panic.
+    static PANIC_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-/// Emulates an allocation-boundary unwind without unwinding through `GlobalAlloc`.
+/// Emulates a panic in user code.
 pub(crate) fn emulate_panic() {
     PANIC_AFTER.with(|remaining| {
         if let Some(count) = remaining.get() {
@@ -81,8 +83,8 @@ fn ebr_panic() {
     }
 
     for private in [false, true] {
-        // Two owner allocations, collector initialization, optional private-state
-        // initialization, and two payload destructors.
+        // Two owner allocations, collector initialization, optional private-state initialization,
+        // and two payload destructors.
         for panic_at in 0..if private { 6 } else { 5 } {
             thread::spawn(move || {
                 let live = Arc::new(AtomicUsize::new(0));
@@ -99,9 +101,19 @@ fn ebr_panic() {
                         }
                         drop(collector);
                     } else {
+                        let ptr = owned.get_guarded_ptr(&guard);
                         drop(shared);
                         drop(owned);
-                        // No guarded pointers escape this test, so immediate cleanup is safe.
+
+                        for _ in 0..4 {
+                            Guard::new().accelerate();
+                        }
+                        assert_ne!(ptr.as_ref().unwrap().0.load(Relaxed), 0);
+                        drop(guard);
+
+                        while Collector::current() == NonNull::dangling() {
+                            thread::yield_now();
+                        }
                         assert!(Collector::clear::<false>(Collector::current().as_ptr()));
                     }
                 });

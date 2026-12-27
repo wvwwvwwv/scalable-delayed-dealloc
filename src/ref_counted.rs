@@ -161,7 +161,7 @@ impl<T> RefCounted<T> {
     /// Passes a pointer to [`RefCounted`] to the garbage collector.
     #[inline]
     pub(super) fn pass_to_collector(ptr: *mut Self) {
-        Collector::collect_or_fallback(Self::link_ptr(ptr).cast_mut());
+        Collector::collect(Collector::current(), Self::link_ptr(ptr).cast_mut());
     }
 }
 

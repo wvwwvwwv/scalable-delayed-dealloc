@@ -1,6 +1,6 @@
 use std::mem::forget;
 use std::panic::catch_unwind;
-use std::ptr::null_mut;
+use std::ptr::{NonNull, null_mut};
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
@@ -148,6 +148,10 @@ impl PrivateCollector {
         } else {
             self.export_then_splice(ptr)
         };
+        if guard.collector_ptr() == NonNull::dangling() {
+            self.fallback(head, tail);
+            return;
+        }
         if let Err(payload) = catch_unwind(|| {
             let mut state = self.state.load(Acquire);
             if state.is_null() {

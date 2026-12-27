@@ -1,19 +1,18 @@
 use std::cell::UnsafeCell;
 use std::mem::{forget, offset_of};
-use std::panic::catch_unwind;
 use std::ptr::{self, NonNull, null, null_mut, replace};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::fence;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::fence;
 
 use super::arena;
 use super::link::Link;
-use super::utils::{Defer, drop_panic_error, ignore_panic};
+use super::utils::{Defer, ignore_panic};
 use super::{Epoch, Guard, Tag};
 
 /// [`Collector`] reclaims retired memory chunks when they are globally unreachable.
@@ -61,7 +60,9 @@ pub(super) struct CollectorRoot {
     /// Flag indicating that the last private state scan left unfinished work.
     private_pending: AtomicBool,
     /// Fallback linked list of retired instances.
-    fallback: AtomicPtr<Link>,
+    fallback_link: AtomicPtr<Link>,
+    /// Fallback readers.
+    fallback_readers: AtomicUsize,
 }
 
 /// Private retirement is thread-confined until accepted by multiple collectors or orphaned.
@@ -150,30 +151,41 @@ impl Collector {
 
     /// Accelerates garbage collection.
     #[inline]
-    pub(super) const fn accelerate(this_ptr: NonNull<Self>) {
+    pub(super) fn accelerate(this_ptr: NonNull<Self>) {
+        if this_ptr == NonNull::dangling() {
+            Self::accelerate_fallback();
+            return;
+        }
+
         unsafe {
             (*this_ptr.as_ptr()).next_epoch_update = 0;
         }
     }
 
     /// Returns the [`Collector`] attached to the current thread.
+    ///
+    /// If [`Collector`] could not be allocated, returns a dangling [`NonNull`].
     #[inline]
     pub(super) fn current() -> NonNull<Self> {
-        LOCAL_COLLECTOR.with(|local_collector| {
-            let local_ptr = local_collector.get();
-            unsafe {
-                NonNull::new(*local_ptr).unwrap_or_else(|| {
-                    let this_ptr = COLLECTOR_ANCHOR.with(CollectorAnchor::alloc);
-                    (*local_ptr) = this_ptr.as_ptr();
-                    this_ptr
-                })
+        let mut collector_ptr = NonNull::dangling();
+        ignore_panic(|| {
+            if let Ok(ptr) = LOCAL_COLLECTOR.try_with(|local_collector| unsafe {
+                NonNull::new(*local_collector.get()).unwrap_or_else(Self::try_alloc)
+            }) {
+                collector_ptr = ptr;
             }
-        })
+        });
+        collector_ptr
     }
 
     /// Registers a guard, panicking if the reader count is already `u32::MAX`.
     #[inline]
     pub(super) fn new_guard(this_ptr: NonNull<Self>) {
+        if this_ptr == NonNull::dangling() {
+            Self::new_guard_fallback();
+            return;
+        }
+
         unsafe {
             if (*this_ptr.as_ptr()).num_readers == 0 {
                 debug_assert_eq!(
@@ -234,6 +246,11 @@ impl Collector {
     /// Notifies the collector that an existing [`Guard`] is being dropped.
     #[inline]
     pub(super) fn end_guard(this_ptr: NonNull<Self>) {
+        if this_ptr == NonNull::dangling() {
+            Self::end_guard_fallback();
+            return;
+        }
+
         unsafe {
             debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
             debug_assert_eq!(
@@ -283,13 +300,20 @@ impl Collector {
 
     /// Returns `true` if the [`Collector`] potentially contains garbage.
     #[inline]
-    pub(super) const fn has_garbage(this_ptr: NonNull<Self>) -> bool {
+    pub(super) fn has_garbage(this_ptr: NonNull<Self>) -> bool {
+        if this_ptr == NonNull::dangling() {
+            return Self::has_garbage_fallback();
+        }
         unsafe { (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE }
     }
 
     /// Sets the flag indicating this thread has garbage, allowing epoch advancement.
     #[inline]
-    pub(super) const fn set_has_garbage(this_ptr: NonNull<Self>) {
+    pub(super) fn set_has_garbage(this_ptr: NonNull<Self>) {
+        if this_ptr == NonNull::dangling() {
+            Self::accelerate_fallback();
+            return;
+        }
         unsafe {
             let next_epoch_update = (*this_ptr.as_ptr()).next_epoch_update;
             if next_epoch_update == Self::CADENCE {
@@ -318,21 +342,13 @@ impl Collector {
     /// Collects retired memory chunks into appropriate garbage bags.
     #[inline]
     pub(super) fn collect(this_ptr: NonNull<Self>, ptr: *mut Link) {
+        if this_ptr == NonNull::dangling() {
+            GLOBAL_ROOT.push_fallback(ptr);
+            return;
+        }
         unsafe {
             (*this_ptr.as_ptr()).bag.push(ptr);
             Self::set_has_garbage(this_ptr);
-        }
-    }
-
-    /// Retires a link even when thread-local collector initialization unwinds.
-    #[inline]
-    pub(super) fn collect_or_fallback(ptr: *mut Link) {
-        match catch_unwind(Self::current) {
-            Ok(collector) => Self::collect(collector, ptr),
-            Err(err) => {
-                GLOBAL_ROOT.push_fallback(ptr);
-                drop_panic_error(err);
-            }
         }
     }
 
@@ -394,6 +410,53 @@ impl Collector {
         true
     }
 
+    /// Tries to allocate a new [`Collector`] or returns a dangling pointer if it failed.
+    #[cold]
+    #[inline(never)]
+    fn try_alloc() -> NonNull<Collector> {
+        LOCAL_COLLECTOR.with(|local_collector| {
+            let mut this_ptr = NonNull::dangling();
+            ignore_panic(|| {
+                this_ptr = COLLECTOR_ANCHOR.with(CollectorAnchor::alloc);
+                unsafe {
+                    (*local_collector.get()) = this_ptr.as_ptr();
+                }
+            });
+            this_ptr
+        })
+    }
+
+    /// Fallback for [`Collector::new_guard`].
+    #[cold]
+    #[inline(never)]
+    fn new_guard_fallback() {
+        GLOBAL_ROOT.fallback_readers.fetch_add(1, Relaxed);
+        std::sync::atomic::fence(SeqCst);
+    }
+
+    /// Fallback for [`Collector::end_guard`].
+    #[cold]
+    #[inline(never)]
+    fn end_guard_fallback() {
+        if GLOBAL_ROOT.fallback_readers.fetch_sub(1, Relaxed) == 1 {
+            mark_scan_enforced();
+        }
+    }
+
+    /// Fallback for [`Collector::accelerate`] and [`Collector::set_has_garbage`].
+    #[cold]
+    #[inline(never)]
+    fn accelerate_fallback() {
+        mark_scan_enforced();
+    }
+
+    /// Fallback for [`Collector::has_garbage`].
+    #[cold]
+    #[inline(never)]
+    fn has_garbage_fallback() -> bool {
+        !GLOBAL_ROOT.fallback_link.load(Relaxed).is_null()
+    }
+
     /// Finishes shutdown when only the cleanup pin or the last guard remains.
     #[cold]
     #[inline(never)]
@@ -410,7 +473,7 @@ impl Collector {
                 (*this_ptr.as_ptr()).num_readers = 0;
                 arena::release_collector(this_ptr.as_ptr());
                 if !GLOBAL_ROOT.private_states.load(Acquire).is_null()
-                    || !GLOBAL_ROOT.fallback.load(Acquire).is_null()
+                    || !GLOBAL_ROOT.fallback_link.load(Acquire).is_null()
                 {
                     mark_scan_enforced();
                 }
@@ -427,16 +490,6 @@ impl Collector {
             (*this_ptr.as_ptr()).state.store(state, Release);
             mark_scan_enforced();
         }
-    }
-
-    /// Allocates a new [`Collector`] instance.
-    #[inline]
-    fn alloc() -> NonNull<Self> {
-        #[cfg(all(test, not(feature = "loom")))]
-        crate::tests::unit_tests::emulate_panic();
-        let ptr = arena::acquire_collector();
-        Self::push(ptr);
-        unsafe { NonNull::new_unchecked(ptr) }
     }
 
     /// Pushes the [`Collector`] into the global linked list.
@@ -504,7 +557,14 @@ impl Collector {
             });
 
             GLOBAL_ROOT.collect_pending(this_ptr);
-            if u8::from((*this_ptr.as_ptr()).epoch) != GLOBAL_ROOT.epoch.load(Relaxed) {
+            if u8::from((*this_ptr.as_ptr()).epoch) != GLOBAL_ROOT.epoch.load(Relaxed)
+                || GLOBAL_ROOT.fallback_readers.load(Relaxed) != 0
+            {
+                // The known epoch is outdated or there are hidden fallback readers.
+                //
+                // The increase of the fallback reader counter is globally sequenced with the
+                // `SeqCst` fence in `new_fallback_guard`, so either the fallback reader thread
+                // observes the retirement of a value or this thread observes the fallback reader.
                 Self::backoff_scan(this_ptr, false);
                 return;
             }
@@ -651,13 +711,14 @@ impl Collector {
 
 impl CollectorRoot {
     /// Queues a link for a future scan.
-    #[inline]
+    #[cold]
+    #[inline(never)]
     fn push_fallback(&self, ptr: *mut Link) {
-        let mut current = self.fallback.load(Relaxed);
+        let mut current = self.fallback_link.load(Relaxed);
         loop {
             unsafe { (*ptr).set_next_ptr(current, Relaxed) };
             match self
-                .fallback
+                .fallback_link
                 .compare_exchange_weak(current, ptr, Release, Relaxed)
             {
                 Ok(_) => break,
@@ -670,10 +731,10 @@ impl CollectorRoot {
     /// Transfers pending links into the collector's retirement bag.
     #[inline]
     fn collect_pending(&self, collector: NonNull<Collector>) {
-        let mut current = self.fallback.load(Acquire);
+        let mut current = self.fallback_link.load(Acquire);
         while !current.is_null() {
             match self
-                .fallback
+                .fallback_link
                 .compare_exchange_weak(current, null_mut(), Acquire, Acquire)
             {
                 Ok(mut head) => {
@@ -883,6 +944,8 @@ impl PrivateState {
 
     /// Allocates and publishes a private state under the caller's live guard.
     pub(super) fn register(collector: NonNull<Collector>) -> *mut Self {
+        debug_assert_ne!(collector, NonNull::dangling());
+
         #[cfg(all(test, not(feature = "loom")))]
         crate::tests::unit_tests::emulate_panic();
         let ptr = arena::acquire_private_state();
@@ -918,8 +981,10 @@ impl PrivateState {
         if self.push_internal(head, tail, guard.epoch()) {
             // Let future scanners see the new work.
             GLOBAL_ROOT.private_dirty.fetch_or(true, Release);
-            // The first pusher must complete a scan even if this state is already shared.
-            unsafe { (*collector.as_ptr()).scan_obliged = true };
+            if collector != NonNull::dangling() {
+                // The first pusher must complete a scan even if this state is already shared.
+                unsafe { (*collector.as_ptr()).scan_obliged = true };
+            }
             Collector::set_has_garbage(collector);
         }
     }
@@ -1053,7 +1118,11 @@ impl CollectorAnchor {
     #[inline]
     fn alloc(&self) -> NonNull<Collector> {
         let _: &CollectorAnchor = self;
-        Collector::alloc()
+        #[cfg(all(test, not(feature = "loom")))]
+        crate::tests::unit_tests::emulate_panic();
+        let ptr = arena::acquire_collector();
+        Collector::push(ptr);
+        unsafe { NonNull::new_unchecked(ptr) }
     }
 
     /// Removes other quiescent shutdown collectors while keeping the current collector linked.
@@ -1205,7 +1274,8 @@ static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
     private_states: AtomicPtr::new(null_mut()),
     private_dirty: AtomicBool::new(false),
     private_pending: AtomicBool::new(false),
-    fallback: AtomicPtr::new(null_mut()),
+    fallback_link: AtomicPtr::new(null_mut()),
+    fallback_readers: AtomicUsize::new(0),
 };
 
 #[cfg(all(test, not(feature = "loom")))]
@@ -1468,7 +1538,7 @@ mod tests {
             }
         });
         root.collect_pending(NonNull::from(&mut collector));
-        assert!(root.fallback.load(Acquire).is_null());
+        assert!(root.fallback_link.load(Acquire).is_null());
         for _ in 0..2 {
             Collector::dealloc(collector.bag.rotate().0);
             assert_eq!(completed.load(Relaxed), 0);
