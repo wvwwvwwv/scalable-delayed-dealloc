@@ -280,11 +280,7 @@ impl<T, const ARRAY_LEN: usize> Bag<T, ARRAY_LEN> {
     /// ```
     #[inline]
     pub fn is_empty(&self) -> bool {
-        if self.primary_storage.len() == 0 {
-            self.stack.is_empty()
-        } else {
-            false
-        }
+        self.primary_storage.len() == 0 && self.stack.is_empty()
     }
 
     /// Returns an iterator over the contained instances for modification.
