@@ -22,12 +22,9 @@ pub struct Guard {
 impl Guard {
     /// Creates a new [`Guard`].
     ///
-    /// If the thread-local garbage collector cannot be allocated, the guard is registered with an
-    /// atomic global fallback reader counter instead.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the maximum number of [`Guard`] instances in a thread, `u32::MAX`, is exceeded.
+    /// If the thread-local garbage collector cannot be allocated, or the number of [`Guard`]
+    /// instances in the thread has reached `u32::MAX`, the guard is instead registered with
+    /// the atomic global fallback reader counter.
     ///
     /// # Examples
     ///

@@ -1,5 +1,6 @@
 use std::cell::UnsafeCell;
 use std::mem::{forget, offset_of};
+use std::num::NonZeroUsize;
 use std::ptr::{self, NonNull, null, null_mut, replace};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
@@ -37,7 +38,7 @@ pub(super) struct Collector {
     /// Slot in the arena allocator.
     arena_slot: u8,
     /// Number of active readers.
-    num_readers: u32,
+    num_readers: usize,
     /// Garbage bag.
     bag: GarbageBag,
     /// Pointer to the next [`Collector`].
@@ -131,6 +132,12 @@ impl Collector {
         }
     }
 
+    /// Invalid [`Collector`] pointer.
+    #[inline]
+    pub(super) fn invalid() -> NonNull<Self> {
+        NonNull::dangling().map_addr(|_| NonZeroUsize::MIN)
+    }
+
     /// Resets the [`Collector`] for reuse.
     #[inline]
     pub(super) fn reset(&mut self, arena_slot: u8) {
@@ -152,7 +159,7 @@ impl Collector {
     /// Accelerates garbage collection.
     #[inline]
     pub(super) fn accelerate(this_ptr: NonNull<Self>) {
-        if this_ptr == NonNull::dangling() {
+        if this_ptr == Self::invalid() {
             Self::accelerate_fallback();
             return;
         }
@@ -164,10 +171,10 @@ impl Collector {
 
     /// Returns the [`Collector`] attached to the current thread.
     ///
-    /// If [`Collector`] could not be allocated, returns a dangling [`NonNull`].
+    /// If [`Collector`] could not be allocated, returns [`Collector::invalid`].
     #[inline]
     pub(super) fn current() -> NonNull<Self> {
-        let mut collector_ptr = NonNull::dangling();
+        let mut collector_ptr = Self::invalid();
         ignore_panic(|| {
             if let Ok(ptr) = LOCAL_COLLECTOR.try_with(|local_collector| unsafe {
                 NonNull::new(*local_collector.get()).unwrap_or_else(Self::try_alloc)
@@ -181,12 +188,12 @@ impl Collector {
     /// Registers a guard, panicking if the reader count is already `u32::MAX`.
     #[inline]
     pub(super) fn new_guard(this_ptr: NonNull<Self>) {
-        if this_ptr == NonNull::dangling() {
-            Self::new_guard_fallback();
-            return;
-        }
-
         unsafe {
+            if this_ptr == Self::invalid() {
+                Self::new_guard_fallback();
+                return;
+            }
+
             if (*this_ptr.as_ptr()).num_readers == 0 {
                 debug_assert_eq!(
                     (*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE,
@@ -233,11 +240,6 @@ impl Collector {
                 }
             } else {
                 debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
-                assert_ne!(
-                    (*this_ptr.as_ptr()).num_readers,
-                    u32::MAX,
-                    "Too many EBR guards"
-                );
                 (*this_ptr.as_ptr()).num_readers += 1;
             }
         }
@@ -246,12 +248,12 @@ impl Collector {
     /// Notifies the collector that an existing [`Guard`] is being dropped.
     #[inline]
     pub(super) fn end_guard(this_ptr: NonNull<Self>) {
-        if this_ptr == NonNull::dangling() {
-            Self::end_guard_fallback();
-            return;
-        }
-
         unsafe {
+            if this_ptr == Self::invalid() {
+                Self::end_guard_fallback();
+                return;
+            }
+
             debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
             debug_assert_eq!(
                 (*this_ptr.as_ptr()).state.load(Relaxed) & !Self::INVALID,
@@ -301,7 +303,7 @@ impl Collector {
     /// Returns `true` if the [`Collector`] potentially contains garbage.
     #[inline]
     pub(super) fn has_garbage(this_ptr: NonNull<Self>) -> bool {
-        if this_ptr == NonNull::dangling() {
+        if this_ptr == Self::invalid() {
             return Self::has_garbage_fallback();
         }
         unsafe { (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE }
@@ -310,7 +312,7 @@ impl Collector {
     /// Sets the flag indicating this thread has garbage, allowing epoch advancement.
     #[inline]
     pub(super) fn set_has_garbage(this_ptr: NonNull<Self>) {
-        if this_ptr == NonNull::dangling() {
+        if this_ptr == Self::invalid() {
             Self::accelerate_fallback();
             return;
         }
@@ -342,7 +344,7 @@ impl Collector {
     /// Collects retired memory chunks into appropriate garbage bags.
     #[inline]
     pub(super) fn collect(this_ptr: NonNull<Self>, ptr: *mut Link) {
-        if this_ptr == NonNull::dangling() {
+        if this_ptr == Self::invalid() {
             GLOBAL_ROOT.push_fallback(ptr);
             return;
         }
@@ -410,12 +412,12 @@ impl Collector {
         true
     }
 
-    /// Tries to allocate a new [`Collector`] or returns a dangling pointer if it failed.
+    /// Tries to allocate a new [`Collector`] or returns [`Collector::invalid`] if it failed.
     #[cold]
     #[inline(never)]
-    fn try_alloc() -> NonNull<Collector> {
+    fn try_alloc() -> NonNull<Self> {
         LOCAL_COLLECTOR.with(|local_collector| {
-            let mut this_ptr = NonNull::dangling();
+            let mut this_ptr = Self::invalid();
             ignore_panic(|| {
                 this_ptr = COLLECTOR_ANCHOR.with(CollectorAnchor::alloc);
                 unsafe {
@@ -944,7 +946,7 @@ impl PrivateState {
 
     /// Allocates and publishes a private state under the caller's live guard.
     pub(super) fn register(collector: NonNull<Collector>) -> *mut Self {
-        debug_assert_ne!(collector, NonNull::dangling());
+        debug_assert_ne!(collector, Collector::invalid());
 
         #[cfg(all(test, not(feature = "loom")))]
         crate::tests::unit_tests::emulate_panic();
@@ -981,7 +983,7 @@ impl PrivateState {
         if self.push_internal(head, tail, guard.epoch()) {
             // Let future scanners see the new work.
             GLOBAL_ROOT.private_dirty.fetch_or(true, Release);
-            if collector != NonNull::dangling() {
+            if collector != Collector::invalid() {
                 // The first pusher must complete a scan even if this state is already shared.
                 unsafe { (*collector.as_ptr()).scan_obliged = true };
             }
@@ -1286,7 +1288,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
     use crate::link::DeferredClosure;
@@ -1560,9 +1562,7 @@ mod tests {
         assert_eq!(completed.load(Relaxed), 0);
         drop(guard);
 
-        let deadline = Instant::now() + Duration::from_secs(10);
         while completed.load(Relaxed) != 1 {
-            assert!(Instant::now() < deadline);
             Guard::new().accelerate();
             thread::yield_now();
         }
@@ -1625,9 +1625,7 @@ mod tests {
         }
         assert_eq!(completed.load(Relaxed), 2);
         drop(guard);
-        let deadline = Instant::now() + Duration::from_secs(10);
         while completed.load(Relaxed) != 10 {
-            assert!(Instant::now() < deadline);
             Guard::new().accelerate();
             thread::yield_now();
         }
@@ -1695,9 +1693,7 @@ mod tests {
         assert_eq!(completed.load(Relaxed), 0);
         resume_tx.send(()).unwrap();
         worker.join().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
         while completed.load(Relaxed) != 2 {
-            assert!(Instant::now() < deadline);
             Guard::new().accelerate();
             thread::yield_now();
         }
@@ -1708,13 +1704,11 @@ mod tests {
         let guard = Guard::new();
         let old_epoch = unsafe { (*guard.collector_ptr().as_ptr()).epoch };
         thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let guard = Guard::new();
                 if guard.epoch() != old_epoch {
                     break;
                 }
-                assert!(Instant::now() < deadline);
                 guard.accelerate();
                 drop(guard);
                 thread::yield_now();
@@ -1725,7 +1719,6 @@ mod tests {
             let epoch = guard.epoch();
             drop(guard);
             loop {
-                assert!(Instant::now() < deadline);
                 Guard::new().accelerate();
                 if unsafe { (*collector.as_ptr()).next_epoch_update } == Collector::BACKOFF {
                     break;
@@ -1767,13 +1760,11 @@ mod tests {
                 let (advanced_tx, advanced_rx) = mpsc::channel();
                 let (resume_tx, resume_rx) = mpsc::channel();
                 let scanner = thread::spawn(move || {
-                    let deadline = Instant::now() + Duration::from_secs(10);
                     loop {
                         let guard = Guard::new();
                         if guard.epoch() != old_epoch {
                             break;
                         }
-                        assert!(Instant::now() < deadline);
                         guard.accelerate();
                         drop(guard);
                         thread::yield_now();

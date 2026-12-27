@@ -1,6 +1,6 @@
 use std::mem::forget;
 use std::panic::catch_unwind;
-use std::ptr::{NonNull, null_mut};
+use std::ptr::null_mut;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
@@ -148,7 +148,7 @@ impl PrivateCollector {
         } else {
             self.export_then_splice(ptr)
         };
-        if guard.collector_ptr() == NonNull::dangling() {
+        if guard.collector_ptr() == Collector::invalid() {
             self.fallback(head, tail);
             return;
         }

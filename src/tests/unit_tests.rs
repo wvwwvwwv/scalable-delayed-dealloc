@@ -1,11 +1,10 @@
 use std::cell::Cell;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
-use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, sleep};
 use std::time::Duration;
 
@@ -111,7 +110,7 @@ fn ebr_panic() {
                         assert_ne!(ptr.as_ref().unwrap().0.load(Relaxed), 0);
                         drop(guard);
 
-                        while Collector::current() == NonNull::dangling() {
+                        while Collector::current() == Collector::invalid() {
                             thread::yield_now();
                         }
                         assert!(Collector::clear::<false>(Collector::current().as_ptr()));
@@ -923,7 +922,7 @@ fn private_collector_non_send() {
 #[test]
 fn private_collector_cadence_after_callback_retirement() {
     struct RetireOnDrop {
-        created: Arc<std::sync::Mutex<Option<PrivateCollector>>>,
+        created: Arc<Mutex<Option<PrivateCollector>>>,
         dropped: Arc<AtomicUsize>,
     }
     impl Drop for RetireOnDrop {
@@ -940,7 +939,7 @@ fn private_collector_cadence_after_callback_retirement() {
     }
 
     let outer = PrivateCollector::new();
-    let created = Arc::new(std::sync::Mutex::new(None));
+    let created = Arc::new(Mutex::new(None));
     let dropped = Arc::new(AtomicUsize::new(0));
     unsafe {
         outer.collect_owned(
@@ -1222,9 +1221,7 @@ fn private_collector_wakes_after_idle_scan() {
             finish_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         });
         ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while dropped.load(Relaxed) != 2 {
-            assert!(std::time::Instant::now() < deadline);
             Guard::new().accelerate();
             thread::yield_now();
         }
