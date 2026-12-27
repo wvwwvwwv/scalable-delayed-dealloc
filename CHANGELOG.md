@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.11.0
+
+* `Guard::new` no longer panics when the thread-local collector cannot be allocated; this makes `Guard::new` infallible as long as the memory allocator does not abort on failure.
+* API update: `Guard::accelerate`, `Guard::has_garbage`, and `Guard::set_has_garbage` are no longer `const`.
+
 ## 4.10.5
 
 * Fix `Queue::clone` and `Stack::clone` to correctly skip some logically deleted entries.

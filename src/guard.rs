@@ -22,10 +22,12 @@ pub struct Guard {
 impl Guard {
     /// Creates a new [`Guard`].
     ///
+    /// If the thread-local garbage collector cannot be allocated, the guard is registered with an
+    /// atomic global fallback reader counter instead.
+    ///
     /// # Panics
     ///
-    /// Panics if the maximum number of [`Guard`] instances in a thread, `u32::MAX`, is exceeded,
-    /// or if the thread-local garbage collector is no longer available during shutdown.
+    /// Panics if the maximum number of [`Guard`] instances in a thread, `u32::MAX`, is exceeded.
     ///
     /// # Examples
     ///
@@ -112,7 +114,7 @@ impl Guard {
     /// ```
     #[inline]
     #[must_use]
-    pub const fn has_garbage(&self) -> bool {
+    pub fn has_garbage(&self) -> bool {
         Collector::has_garbage(self.collector_ptr)
     }
 
@@ -130,7 +132,7 @@ impl Guard {
     /// assert!(guard.has_garbage());
     /// ```
     #[inline]
-    pub const fn set_has_garbage(&self) {
+    pub fn set_has_garbage(&self) {
         Collector::set_has_garbage(self.collector_ptr);
     }
 
@@ -151,7 +153,7 @@ impl Guard {
     /// assert_ne!(epoch, Guard::new().epoch());
     /// ```
     #[inline]
-    pub const fn accelerate(&self) {
+    pub fn accelerate(&self) {
         Collector::accelerate(self.collector_ptr);
     }
 
