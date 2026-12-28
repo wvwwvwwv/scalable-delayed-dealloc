@@ -15,16 +15,15 @@ use super::link::DeferredClosure;
 /// This prevents reclamation of retired memory still reachable through the guard.
 #[derive(Debug)]
 pub struct Guard {
-    /// Thread-local collector pinned by this guard.
+    /// Thread-local collector associated with this guard.
     collector_ptr: NonNull<Collector>,
 }
 
 impl Guard {
     /// Creates a new [`Guard`].
     ///
-    /// If the thread-local garbage collector cannot be allocated, or the number of [`Guard`]
-    /// instances in the thread has reached `u32::MAX`, the guard is instead registered with
-    /// the atomic global fallback reader counter.
+    /// If the thread-local garbage collector cannot be allocated, the [`Guard`] is instead
+    /// registered with the global fallback reader counter.
     ///
     /// # Examples
     ///
@@ -41,7 +40,23 @@ impl Guard {
         Self { collector_ptr }
     }
 
-    /// Returns the current global epoch while this guard keeps the thread pinned.
+    /// Returns `true` if the [`Guard`] is registered with the global fallback reader counter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Guard;
+    ///
+    /// let guard = Guard::new();
+    /// assert!(!guard.is_fallback());
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn is_fallback(&self) -> bool {
+        self.collector_ptr == Collector::invalid()
+    }
+
+    /// Returns the current global epoch while this [`Guard`] is active.
     ///
     /// The returned epoch can be one advance ahead of the thread's announced epoch.
     /// Normal garbage bags require three rotations across observed epochs before reclamation;
@@ -97,6 +112,9 @@ impl Guard {
     /// This method may return `true` even when no garbage exists if
     /// [`set_has_garbage`](Self::set_has_garbage) was recently called.
     ///
+    /// This method always returns `false` if the [`Guard`] is registered with the global fallback
+    /// reader counter.
+    ///
     /// # Examples
     ///
     /// ```
@@ -115,7 +133,10 @@ impl Guard {
         Collector::has_garbage(self.collector_ptr)
     }
 
-    /// Sets the garbage flag to allow the thread to advance the global epoch.
+    /// Marks the thread as having garbage.
+    ///
+    /// The countdown for epoch advancement begins even if the garbage bags are empty. If it is a
+    /// fallback [`Guard`], this forces every normal [`Guard`] to try epoch advancement.
     ///
     /// # Examples
     ///
@@ -134,6 +155,8 @@ impl Guard {
     }
 
     /// Signals to the [`Guard`] that it should try to advance to a new epoch when dropped.
+    ///
+    /// If it is a fallback [`Guard`], this forces every normal [`Guard`] to try epoch advancement.
     ///
     /// # Examples
     ///
@@ -159,8 +182,7 @@ impl Guard {
     /// The closure is guaranteed to execute after all [`Guard`] instances present when the method
     /// was invoked have been dropped, though the exact timing is non-deterministic.
     ///
-    /// The closure may execute on a different thread, so it must implement [`Send`] and must not
-    /// contain non-static references.
+    /// The closure may execute on a different thread, so it must be [`Send`] and `'static`.
     ///
     /// # Examples
     ///

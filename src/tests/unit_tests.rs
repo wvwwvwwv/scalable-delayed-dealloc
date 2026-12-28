@@ -103,6 +103,8 @@ fn ebr_panic() {
                         let ptr = owned.get_guarded_ptr(&guard);
                         drop(shared);
                         drop(owned);
+                        guard.set_has_garbage();
+                        assert!(guard.is_fallback() || guard.has_garbage());
 
                         for _ in 0..4 {
                             Guard::new().accelerate();

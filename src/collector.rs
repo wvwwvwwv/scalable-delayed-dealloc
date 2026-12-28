@@ -21,14 +21,15 @@ use super::{Epoch, Guard, Tag};
 pub(super) struct Collector {
     /// The current state of the collector.
     state: AtomicU8,
-    /// The last known epoch value for this collector.
+    /// The epoch announced by this collector on its most recent guard creation.
     epoch: Epoch,
-    /// Number of operations to trigger an attempt to update the global epoch.
+    /// Countdown of quiescent guard drops remaining before an epoch update is attempted.
     next_epoch_update: u8,
     /// Whether a private publication or exclusively owned pending work requires this thread to scan.
     ///
     /// Prevents delegation on incomplete scans: the first publisher into an empty private bucket
     /// must complete a scan after publication, since another scanner may have missed the new work.
+    /// A scan that observed a stale collector also leaves this obligation in place.
     scan_obliged: bool,
     /// Whether the last completed scan observed private work that still needs progress.
     ///
@@ -62,20 +63,24 @@ pub(super) struct CollectorRoot {
     private_pending: AtomicBool,
     /// Fallback linked list of retired instances.
     fallback_link: AtomicPtr<Link>,
-    /// Fallback readers.
-    fallback_readers: AtomicUsize,
+    /// Fallback reader counter.
+    fallback_reader_counter: AtomicUsize,
 }
 
-/// Private retirement is thread-confined until accepted by multiple collectors or orphaned.
+/// Private retirement state, confined to one collector until it is shared or orphaned.
 #[repr(align(128))]
 pub(super) struct PrivateState {
     /// Exclusive reclaiming collector, or null once cross-thread reclamation is allowed.
     collector: AtomicPtr<Collector>,
-    /// Retired links grouped by epoch.
+    /// Retired links grouped by epoch modulo 4.
     garbage_bags: [AtomicPtr<Link>; 4],
-    /// Detached ready chains, kept separate to avoid tail walks under the chain lock.
+    /// Detached ready chains.
+    ///
+    /// It is kept separate from `garbage_bags` to avoid tail walks under the chain lock.
     queues: Mutex<[*mut Link; 4]>,
-    /// Whether ready links or their reclamation callbacks remain; updated under the queue mutex.
+    /// Whether ready links remain in `queues`.
+    ///
+    /// It is set under the queue mutex, cleared by the drainer.
     has_queued: AtomicBool,
     /// Slot in the private-state arena, or `u8::MAX` for a heap allocation.
     arena_slot: u8,
@@ -87,7 +92,7 @@ pub(super) struct PrivateState {
     link: Link,
 }
 
-/// Garbage bag that temporarily stores memory chunks that are potentially accessible.
+/// Garbage bag that temporarily stores retired links that may still be accessible.
 struct GarbageBag {
     /// Pointer to the previous garbage queue.
     prev: *mut Link,
@@ -101,13 +106,13 @@ struct GarbageBag {
 struct CollectorAnchor;
 
 impl Collector {
-    /// The number of quiescent states before triggering an epoch update.
+    /// Number of quiescent guard drops before triggering an epoch update.
     const CADENCE: u8 = 1_u8 << 7;
 
-    /// Shorter retry countdown when an older active reader blocks epoch advancement.
+    /// Shorter retry countdown when an active reader blocks epoch advancement.
     const BACKOFF: u8 = Self::CADENCE / 8;
 
-    /// Represents a quiescent state.
+    /// State bit marking a quiescent collector.
     const INACTIVE: u8 = Epoch::NUM_EPOCHS;
 
     /// Represents a shutting-down collector, reclaimable only when also inactive.
@@ -169,9 +174,8 @@ impl Collector {
         }
     }
 
-    /// Returns the [`Collector`] attached to the current thread.
-    ///
-    /// If [`Collector`] could not be allocated, returns [`Collector::invalid`].
+    /// Returns the [`Collector`] attached to the current thread, or [`Collector::invalid`]
+    /// if allocation failed or thread-local storage is unavailable.
     #[inline]
     pub(super) fn current() -> NonNull<Self> {
         let mut collector_ptr = Self::invalid();
@@ -185,7 +189,7 @@ impl Collector {
         collector_ptr
     }
 
-    /// Registers a guard, panicking if the reader count is already `u32::MAX`.
+    /// Registers a guard, or increments the global fallback reader counter.
     #[inline]
     pub(super) fn new_guard(this_ptr: NonNull<Self>) {
         unsafe {
@@ -201,7 +205,7 @@ impl Collector {
                 );
                 (*this_ptr.as_ptr()).num_readers = 1;
 
-                // The epoch value may be any value from the last guard creation in this thread
+                // The epoch value may be any value from the last guard creation on this thread
                 // to the most recent value of `GLOBAL_ROOT.epoch`.
                 let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
 
@@ -245,7 +249,8 @@ impl Collector {
         }
     }
 
-    /// Notifies the collector that an existing [`Guard`] is being dropped.
+    /// Notifies the collector that a [`Guard`] is being dropped, or decrements the global
+    /// fallback reader counter.
     #[inline]
     pub(super) fn end_guard(this_ptr: NonNull<Self>) {
         unsafe {
@@ -286,6 +291,9 @@ impl Collector {
     }
 
     /// Returns the current global epoch value.
+    ///
+    /// The returned value is the global epoch observed by the calling thread. It may be one
+    /// advance ahead of the epoch announced by this thread.
     #[inline]
     pub(super) fn current_epoch() -> Epoch {
         // It is called by an active `Guard`; therefore, it is after a `SeqCst` memory barrier. Each
@@ -293,10 +301,6 @@ impl Collector {
         // are globally ordered. If the `SeqCst` event during the `Guard` creation happened before
         // the other `SeqCst` event, this will either load the last previous epoch value or the
         // current value. If not, it is guaranteed that it reads the latest global epoch value.
-        //
-        // It is not possible to return the known epoch here since the global epoch value is rotated
-        // and the local epoch may be outdated; this may lead to a situation where the caller thinks
-        // that a new generation has been witnessed.
         Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed))
     }
 
@@ -304,12 +308,12 @@ impl Collector {
     #[inline]
     pub(super) fn has_garbage(this_ptr: NonNull<Self>) -> bool {
         if this_ptr == Self::invalid() {
-            return Self::has_garbage_fallback();
+            return false;
         }
         unsafe { (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE }
     }
 
-    /// Sets the flag indicating this thread has garbage, allowing epoch advancement.
+    /// Starts the epoch-advancement countdown, or marks the chain for scanning.
     #[inline]
     pub(super) fn set_has_garbage(this_ptr: NonNull<Self>) {
         if this_ptr == Self::invalid() {
@@ -341,7 +345,7 @@ impl Collector {
         }
     }
 
-    /// Collects retired memory chunks into appropriate garbage bags.
+    /// Pushes a retired link onto the current garbage queue, or onto the global fallback list.
     #[inline]
     pub(super) fn collect(this_ptr: NonNull<Self>, ptr: *mut Link) {
         if this_ptr == Self::invalid() {
@@ -371,7 +375,9 @@ impl Collector {
         link_len
     }
 
-    /// Clears retired chunks for collector reuse, returning `false` if cleanup is interrupted.
+    /// Deallocates all retired chunks in the bag.
+    ///
+    /// Returns `false` if a complete cleanup is interrupted by a new guard or a new chain head.
     pub(super) fn clear<const COMPLETE_CLEANUP: bool>(this_ptr: *mut Self) -> bool {
         if COMPLETE_CLEANUP {
             let head = GLOBAL_ROOT.head();
@@ -412,7 +418,8 @@ impl Collector {
         true
     }
 
-    /// Tries to allocate a new [`Collector`] or returns [`Collector::invalid`] if it failed.
+    /// Tries to allocate a new [`Collector`] or returns [`Collector::invalid`] if allocation
+    /// failed or panicked.
     #[cold]
     #[inline(never)]
     fn try_alloc() -> NonNull<Self> {
@@ -432,7 +439,7 @@ impl Collector {
     #[cold]
     #[inline(never)]
     fn new_guard_fallback() {
-        GLOBAL_ROOT.fallback_readers.fetch_add(1, Relaxed);
+        GLOBAL_ROOT.fallback_reader_counter.fetch_add(1, Relaxed);
         std::sync::atomic::fence(SeqCst);
     }
 
@@ -440,7 +447,7 @@ impl Collector {
     #[cold]
     #[inline(never)]
     fn end_guard_fallback() {
-        if GLOBAL_ROOT.fallback_readers.fetch_sub(1, Relaxed) == 1 {
+        if GLOBAL_ROOT.fallback_reader_counter.fetch_sub(1, Relaxed) == 1 {
             mark_scan_enforced();
         }
     }
@@ -452,14 +459,8 @@ impl Collector {
         mark_scan_enforced();
     }
 
-    /// Fallback for [`Collector::has_garbage`].
-    #[cold]
-    #[inline(never)]
-    fn has_garbage_fallback() -> bool {
-        !GLOBAL_ROOT.fallback_link.load(Relaxed).is_null()
-    }
-
-    /// Finishes shutdown when only the cleanup pin or the last guard remains.
+    /// Finishes shutdown when only the cleanup pin or the last guard remains, detaching the
+    /// collector from the global chain if it is the sole remaining collector.
     #[cold]
     #[inline(never)]
     fn finish_shutdown(this_ptr: NonNull<Self>) {
@@ -494,7 +495,7 @@ impl Collector {
         }
     }
 
-    /// Pushes the [`Collector`] into the global linked list.
+    /// Pushes the [`Collector`] onto the head of the global collector chain.
     #[inline]
     fn push(collector: *mut Self) {
         let mut current = GLOBAL_ROOT.collectors.load(Relaxed);
@@ -520,7 +521,7 @@ impl Collector {
         }
     }
 
-    /// Rotates the garbage bags and deallocates the old ones.
+    /// Rotates the garbage bags, deallocating the oldest queue.
     #[inline]
     fn rotate_bags(this_ptr: NonNull<Self>) {
         unsafe {
@@ -560,12 +561,12 @@ impl Collector {
 
             GLOBAL_ROOT.collect_pending(this_ptr);
             if u8::from((*this_ptr.as_ptr()).epoch) != GLOBAL_ROOT.epoch.load(Relaxed)
-                || GLOBAL_ROOT.fallback_readers.load(Relaxed) != 0
+                || GLOBAL_ROOT.fallback_reader_counter.load(Relaxed) != 0
             {
                 // The known epoch is outdated or there are hidden fallback readers.
                 //
                 // The increase of the fallback reader counter is globally sequenced with the
-                // `SeqCst` fence in `new_fallback_guard`, so either the fallback reader thread
+                // `SeqCst` fence in `new_guard_fallback`, so either the fallback reader thread
                 // observes the retirement of a value or this thread observes the fallback reader.
                 Self::backoff_scan(this_ptr, false);
                 return;
@@ -635,9 +636,9 @@ impl Collector {
             }
 
             // A memory region can be retired after a `SeqCst` barrier in a `Guard`, and the memory
-            // region can only be deallocated after the thread has observed three epoch updates.
-            // This `SeqCst` fence ensures that the epoch update is strictly sequenced after/before
-            // a `Guard`, so that the retirement of the memory region is also globally ordered with
+            // region can only be deallocated after three epoch updates have been observed. This
+            // `SeqCst` fence ensures that the epoch update is strictly sequenced relative to a
+            // `Guard`, so that the retirement of the memory region is also globally ordered with
             // epoch updates.
             fence(SeqCst);
             let next_epoch = Epoch::from_u8(known_epoch).next();
@@ -712,7 +713,7 @@ impl Collector {
 }
 
 impl CollectorRoot {
-    /// Queues a link for a future scan.
+    /// Pushes a link onto the global fallback list, marking the chain for scanning.
     #[cold]
     #[inline(never)]
     fn push_fallback(&self, ptr: *mut Link) {
@@ -730,7 +731,7 @@ impl CollectorRoot {
         mark_scan_enforced();
     }
 
-    /// Transfers pending links into the collector's retirement bag.
+    /// Transfers fallback links into the retirement bag.
     #[inline]
     fn collect_pending(&self, collector: NonNull<Collector>) {
         let mut current = self.fallback_link.load(Acquire);
@@ -966,7 +967,7 @@ impl PrivateState {
         ptr
     }
 
-    /// Returns whether reclamation is confined to the supplied collector.
+    /// Returns whether this state is exclusively owned by the supplied collector.
     #[inline]
     fn is_owned_by(&self, collector: NonNull<Collector>) -> bool {
         self.collector.load(Acquire) == collector.as_ptr()
@@ -991,7 +992,7 @@ impl PrivateState {
         }
     }
 
-    /// Drains and marks an exclusively owned state closed.
+    /// Synchronously deallocates all garbage in the state and marks it closed.
     pub(super) fn close(state: *mut Self) {
         {
             let state = unsafe { &*state };
@@ -1038,7 +1039,8 @@ impl PrivateState {
         }
     }
 
-    /// Moves an eligible epoch bucket into the ready queue without waiting for its mutex.
+    /// Moves the epoch bucket that becomes eligible at `epoch` into a ready queue, without
+    /// waiting for the queue mutex.
     #[inline]
     fn advance(&self, epoch: Epoch) {
         let bucket = (usize::from(u8::from(epoch)) + 1) % 4;
@@ -1207,7 +1209,8 @@ impl CollectorAnchor {
 }
 
 impl Drop for CollectorAnchor {
-    /// Cleans up the local collector when dropped.
+    /// Marks the local collector as shutting down when dropped, finishing shutdown
+    /// immediately if no guards remain.
     #[inline]
     fn drop(&mut self) {
         unsafe {
@@ -1249,7 +1252,7 @@ impl Drop for CollectorAnchor {
     }
 }
 
-/// Marks the head of the chain to indicate that there is a potentially unreachable `Collector`.
+/// Marks the head of the chain to indicate that a scan is enforced.
 #[inline]
 fn mark_scan_enforced() {
     // `Tag::Second` indicates that there is a garbage `Collector`.
@@ -1277,7 +1280,7 @@ static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
     private_dirty: AtomicBool::new(false),
     private_pending: AtomicBool::new(false),
     fallback_link: AtomicPtr::new(null_mut()),
-    fallback_readers: AtomicUsize::new(0),
+    fallback_reader_counter: AtomicUsize::new(0),
 };
 
 #[cfg(all(test, not(feature = "loom")))]
