@@ -40,6 +40,33 @@ impl Guard {
         Self { collector_ptr }
     }
 
+    /// Creates a new [`Guard`] registered with the global fallback reader counter.
+    ///
+    /// The global epoch does not advance while there is such a [`Guard`], except for an update that
+    /// is already in progress. Therefore, it can take over the protection of retired memory from
+    /// another [`Guard`], e.g., in a different thread, if that one is still active after the new
+    /// one was created. A [`Guard`] created by [`Guard::new`] may be too late for that, because it
+    /// allows the global epoch to advance once.
+    ///
+    /// As long as there is such a [`Guard`], no further memory becomes reclaimable in the entire
+    /// process: use it only for a short time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::Guard;
+    ///
+    /// let guard = Guard::new_fallback();
+    /// assert!(guard.is_fallback());
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn new_fallback() -> Self {
+        let collector_ptr = Collector::invalid();
+        Collector::new_guard(collector_ptr);
+        Self { collector_ptr }
+    }
+
     /// Returns `true` if the [`Guard`] is registered with the global fallback reader counter.
     ///
     /// # Examples
@@ -59,7 +86,7 @@ impl Guard {
     /// Returns the current global epoch while this [`Guard`] is active.
     ///
     /// The returned epoch can be one advance ahead of the thread's announced epoch.
-    /// Normal garbage bags require three rotations across observed epochs before reclamation;
+    /// Retired memory is kept until the thread has observed three more updates of the global epoch;
     /// the value returned here does not itself guarantee destruction.
     ///
     /// # Examples

@@ -143,15 +143,15 @@ impl PrivateCollector {
     /// Pushes a [`Link`] into the garbage collector.
     #[inline]
     fn push(&self, ptr: *mut Link, guard: &Guard) {
+        if guard.collector_ptr() == Collector::invalid() {
+            self.fallback(ptr, ptr);
+            return;
+        }
         let (head, tail) = if self.backup_garbage_bag.load(Relaxed).is_null() {
             (ptr, ptr)
         } else {
             self.export_then_splice(ptr)
         };
-        if guard.collector_ptr() == Collector::invalid() {
-            self.fallback(head, tail);
-            return;
-        }
         if let Err(payload) = catch_unwind(|| {
             let mut state = self.state.load(Acquire);
             if state.is_null() {
@@ -199,7 +199,7 @@ impl PrivateCollector {
         #[allow(deprecated)]
         let Ok(head) = self
             .backup_garbage_bag
-            .fetch_update(Relaxed, Acquire, |ptr| {
+            .fetch_update(Acquire, Acquire, |ptr| {
                 if ptr.is_null() {
                     None
                 } else {
