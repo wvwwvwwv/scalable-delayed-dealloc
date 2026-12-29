@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::ptr::NonNull;
 
@@ -19,11 +20,23 @@ pub struct Guard {
     collector_ptr: NonNull<Collector>,
 }
 
+/// A [`Guard`] that can be sent to another thread.
+///
+/// [`SendGuard`] protects memory accessed through atomic pointers, like [`Guard`]; however, its
+/// protection is not tied to the thread that created it. It is backed by a [`Guard`] registered
+/// with the global reader counter, which may experience contention when many threads create or drop
+/// [`SendGuard`] concurrently.
+#[derive(Debug)]
+pub struct SendGuard {
+    /// Global [`Guard`] owned by this [`SendGuard`].
+    guard: Guard,
+}
+
 impl Guard {
     /// Creates a new [`Guard`].
     ///
     /// If the thread-local garbage collector cannot be allocated, the [`Guard`] is instead
-    /// registered with the global fallback reader counter.
+    /// registered with the global reader counter.
     ///
     /// # Examples
     ///
@@ -31,6 +44,7 @@ impl Guard {
     /// use sdd::Guard;
     ///
     /// let guard = Guard::new();
+    /// assert!(!guard.is_global());
     /// ```
     #[inline]
     #[must_use]
@@ -40,34 +54,25 @@ impl Guard {
         Self { collector_ptr }
     }
 
-    /// Creates a new [`Guard`] registered with the global fallback reader counter.
-    ///
-    /// The global epoch does not advance while there is such a [`Guard`], except for an update that
-    /// is already in progress. Therefore, it can take over the protection of retired memory from
-    /// another [`Guard`], e.g., in a different thread, if that one is still active after the new
-    /// one was created. A [`Guard`] created by [`Guard::new`] may be too late for that, because it
-    /// allows the global epoch to advance once.
-    ///
-    /// As long as there is such a [`Guard`], no further memory becomes reclaimable in the entire
-    /// process: use it only for a short time.
+    /// Creates a new [`Guard`] registered with the global reader counter.
     ///
     /// # Examples
     ///
     /// ```
     /// use sdd::Guard;
     ///
-    /// let guard = Guard::new_fallback();
-    /// assert!(guard.is_fallback());
+    /// let guard = Guard::new_global();
+    /// assert!(guard.is_global());
     /// ```
     #[inline]
     #[must_use]
-    pub fn new_fallback() -> Self {
+    pub fn new_global() -> Self {
         let collector_ptr = Collector::invalid();
         Collector::new_guard(collector_ptr);
         Self { collector_ptr }
     }
 
-    /// Returns `true` if the [`Guard`] is registered with the global fallback reader counter.
+    /// Returns `true` if the [`Guard`] is registered with the global reader counter.
     ///
     /// # Examples
     ///
@@ -75,18 +80,18 @@ impl Guard {
     /// use sdd::Guard;
     ///
     /// let guard = Guard::new();
-    /// assert!(!guard.is_fallback());
+    /// assert!(!guard.is_global());
     /// ```
     #[inline]
     #[must_use]
-    pub fn is_fallback(&self) -> bool {
+    pub fn is_global(&self) -> bool {
         self.collector_ptr == Collector::invalid()
     }
 
     /// Returns the current global epoch while this [`Guard`] is active.
     ///
     /// The returned epoch can be one advance ahead of the thread's announced epoch.
-    /// Retired memory is kept until the thread has observed three more updates of the global epoch;
+    /// Normal garbage bags require three rotations across observed epochs before reclamation;
     /// the value returned here does not itself guarantee destruction.
     ///
     /// # Examples
@@ -139,8 +144,8 @@ impl Guard {
     /// This method may return `true` even when no garbage exists if
     /// [`set_has_garbage`](Self::set_has_garbage) was recently called.
     ///
-    /// This method always returns `false` if the [`Guard`] is registered with the global fallback
-    /// reader counter.
+    /// This method always returns `false` if the [`Guard`] is registered with the global reader
+    /// counter.
     ///
     /// # Examples
     ///
@@ -163,7 +168,7 @@ impl Guard {
     /// Marks the thread as having garbage.
     ///
     /// The countdown for epoch advancement begins even if the garbage bags are empty. If it is a
-    /// fallback [`Guard`], this forces every normal [`Guard`] to try epoch advancement.
+    /// global [`Guard`], this forces every normal [`Guard`] to try epoch advancement.
     ///
     /// # Examples
     ///
@@ -183,7 +188,7 @@ impl Guard {
 
     /// Signals to the [`Guard`] that it should try to advance to a new epoch when dropped.
     ///
-    /// If it is a fallback [`Guard`], this forces every normal [`Guard`] to try epoch advancement.
+    /// If it is a global [`Guard`], this forces every normal [`Guard`] to try epoch advancement.
     ///
     /// # Examples
     ///
@@ -246,5 +251,49 @@ impl Drop for Guard {
 }
 
 impl RefUnwindSafe for Guard {}
-
 impl UnwindSafe for Guard {}
+
+impl SendGuard {
+    /// Creates a new [`SendGuard`] registered with the global reader counter.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use sdd::SendGuard;
+    ///
+    /// let send_guard = SendGuard::new();
+    /// assert!(send_guard.is_global());
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            guard: Guard::new_global(),
+        }
+    }
+}
+
+impl Default for SendGuard {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AsRef<Guard> for SendGuard {
+    #[inline]
+    fn as_ref(&self) -> &Guard {
+        &self.guard
+    }
+}
+
+impl Deref for SendGuard {
+    type Target = Guard;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+unsafe impl Send for SendGuard {}
