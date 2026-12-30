@@ -570,7 +570,7 @@ fn atomic_pointer_publication() {
 fn outdated_epoch() {
     // - T1: a guard, epoch: 0.
     // - T3: epoch: 0 -> 1 -> 2.
-    // - T2: a guard in epoch 2 -> load the value.
+    // - T2: a guard, may load epoch 1 first, announce epoch 2 -> load the value.
     // - T1: retire the value -> a guard, may still load epoch 1 -> another guard, load epoch 2.
     // - T3: epoch: 2 -> 3, since T2 is in epoch 2.
     // - T1: a guard, load epoch 3 -> free the value if epoch 1 was counted.
@@ -588,6 +588,7 @@ fn outdated_epoch() {
         let value = AtomicOwned::new([1, 2, 3]);
         // `Relaxed`: T1 cannot load an outdated epoch if it is synchronized with T3.
         let step = AtomicUsize::new(0);
+        let ready = Barrier::new(2);
         let wait = |target| {
             while step.load(Relaxed) != target {
                 thread::yield_now();
@@ -596,6 +597,7 @@ fn outdated_epoch() {
         let guards = || (0..4).for_each(|_| drop(Guard::new()));
         thread::scope(|scope| {
             scope.spawn(|| {
+                ready.wait();
                 guards();
                 step.store(1, Relaxed);
                 wait(3);
@@ -605,19 +607,25 @@ fn outdated_epoch() {
                 wait(5);
                 guards();
                 step.store(6, Relaxed);
+                // Other tests immediately reclaim the garbage of terminated threads.
+                wait(7);
             });
             scope.spawn(|| {
+                drop(Guard::new());
+                ready.wait();
                 wait(2);
-                guards();
                 let guard = Guard::new();
                 let ptr = value.load(Acquire, &guard);
                 step.store(3, Relaxed);
                 wait(6);
-                assert_eq!(ptr.as_ref(), Some(&[1, 2, 3]));
+                let value = ptr.as_ref().copied();
+                step.store(7, Relaxed);
+                assert_eq!(value, Some([1, 2, 3]));
             });
             wait(1);
             advance();
-            advance();
+            // T1 and T2 may miss this update, because there is no memory barrier after it.
+            Guard::new().accelerate();
             step.store(2, Relaxed);
             wait(4);
             advance();

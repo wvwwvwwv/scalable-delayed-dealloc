@@ -204,7 +204,7 @@ impl Collector {
 
                 // The epoch value may be any value from the last guard creation on this thread
                 // to the most recent value of `GLOBAL_ROOT.epoch`.
-                let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
+                let mut new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
 
                 // Every epoch update, pointer loading, memory retirement, and memory reclamation
                 // event is always placed between a pair of `SeqCst` memory barrier events (one in
@@ -218,33 +218,40 @@ impl Collector {
                 // two `scan` events must have observed that the thread was active (this cannot be
                 // achieved by `Release-Acquire` relationships), preventing the global epoch from
                 // advancing more than once; if the latter, trivial.
-                if cfg!(feature = "loom")
-                    || cfg!(miri)
-                    || cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
-                {
-                    (*this_ptr.as_ptr()).state.store(new_epoch.into(), Relaxed);
-                    fence(SeqCst);
-                } else {
-                    // This special optimization is excerpted from
-                    // [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/).
-                    //
-                    // The rationale behind the code is that it compiles to `lock xchg` that practically
-                    // acts as a full memory barrier, which is generally faster than `mfence`.
-                    (*this_ptr.as_ptr()).state.swap(new_epoch.into(), SeqCst);
-                }
+                loop {
+                    if cfg!(feature = "loom")
+                        || cfg!(miri)
+                        || cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
+                    {
+                        (*this_ptr.as_ptr()).state.store(new_epoch.into(), Relaxed);
+                        fence(SeqCst);
+                    } else {
+                        // This special optimization is excerpted from
+                        // [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/).
+                        //
+                        // The rationale behind the code is that it compiles to `lock xchg` that
+                        // practically acts as a full memory barrier, which is generally faster than
+                        // `mfence`.
+                        (*this_ptr.as_ptr()).state.swap(new_epoch.into(), SeqCst);
+                    }
 
-                if (*this_ptr.as_ptr()).epoch != new_epoch {
                     // Re-read the global epoch after the `SeqCst` fence.
                     //
                     // A retirement made while this thread was quiescent happened in the epoch
                     // observed here or an earlier one, so any thread that obtained a pointer to the
                     // retired value before the retirement announced an epoch no later than the
-                    // newly observed epoch value.
+                    // newly observed epoch value. This needs a `SeqCst` fence between loading the
+                    // announced epoch and loading a pointer: announce the epoch again if it has
+                    // changed.
                     let current_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
-                    (*this_ptr.as_ptr())
-                        .state
-                        .store(current_epoch.into(), Relaxed);
-                    (*this_ptr.as_ptr()).epoch = current_epoch;
+                    if new_epoch == current_epoch {
+                        break;
+                    }
+                    new_epoch = current_epoch;
+                }
+
+                if (*this_ptr.as_ptr()).epoch != new_epoch {
+                    (*this_ptr.as_ptr()).epoch = new_epoch;
                     if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE {
                         Self::rotate_bags(this_ptr);
                     }
