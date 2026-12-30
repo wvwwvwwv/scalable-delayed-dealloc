@@ -17,7 +17,7 @@ mod epoch;
 pub use epoch::Epoch;
 
 mod guard;
-pub use guard::Guard;
+pub use guard::{Guard, SendGuard};
 
 mod linked_list;
 pub use linked_list::{LinkedEntry, LinkedList};

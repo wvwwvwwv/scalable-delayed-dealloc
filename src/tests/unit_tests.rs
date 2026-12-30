@@ -4,6 +4,7 @@ use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::mpsc;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, sleep};
 use std::time::Duration;
@@ -12,7 +13,7 @@ use crate::collector::Collector;
 use crate::link::Link;
 use crate::{
     AtomicOwned, AtomicRaw, AtomicShared, Bag, Guard, LinkedList, Owned, PrivateCollector, Ptr,
-    Queue, RawPtr, Shared, Stack, Tag, bag,
+    Queue, RawPtr, SendGuard, Shared, Stack, Tag, bag,
 };
 
 static_assertions::assert_impl_all!(PrivateCollector: RefUnwindSafe, Send, Sync, UnwindSafe);
@@ -104,7 +105,7 @@ fn ebr_panic() {
                         drop(shared);
                         drop(owned);
                         guard.set_has_garbage();
-                        assert!(guard.is_fallback() || guard.has_garbage());
+                        assert!(guard.is_global() || guard.has_garbage());
 
                         for _ in 0..4 {
                             Guard::new().accelerate();
@@ -277,6 +278,31 @@ fn accelerate() {
             break;
         }
         guard.accelerate();
+    }
+    assert!(thread.join().is_ok());
+}
+
+#[test]
+fn send_guard() {
+    let shared = Shared::new(42_usize);
+    let shared_clone = shared.clone();
+    let barrier = Arc::new(Barrier::new(2));
+    let barrier_clone = barrier.clone();
+
+    let send_guard = SendGuard::new();
+    let thread = thread::spawn(move || {
+        let ptr = shared_clone.get_guarded_ptr(&send_guard);
+        drop(shared_clone);
+
+        assert_eq!(ptr.as_ref().map(|value| *value), Some(42));
+        barrier_clone.wait();
+        assert_eq!(ptr.as_ref().map(|value| *value), Some(42));
+    });
+
+    drop(shared);
+    barrier.wait();
+    for _ in 0..16 {
+        Guard::new().accelerate();
     }
     assert!(thread.join().is_ok());
 }
@@ -1025,8 +1051,8 @@ fn private_collector_cadence_after_blocked_scan() {
     let collector = Arc::new(PrivateCollector::new());
     let dropped = Arc::new(AtomicUsize::new(0));
     let guard = Guard::new();
-    let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
-    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    let (waiting_tx, waiting_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
     let worker = {
         let collector = collector.clone();
         let dropped = dropped.clone();
@@ -1270,8 +1296,8 @@ fn private_collector_wakes_after_idle_scan() {
         Guard::new().accelerate();
     }
     thread::scope(|scope| {
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
         let collector = &collector;
         let dropped = &dropped;
         scope.spawn(move || {
@@ -1403,8 +1429,8 @@ fn private_collector_nested_scan() {
 #[test]
 fn private_collector_purge_rotation() {
     struct BlockingDrop {
-        started: std::sync::mpsc::SyncSender<()>,
-        finish: std::sync::mpsc::Receiver<()>,
+        started: mpsc::SyncSender<()>,
+        finish: mpsc::Receiver<()>,
         dropped: Arc<AtomicUsize>,
     }
     impl Drop for BlockingDrop {
@@ -1416,8 +1442,8 @@ fn private_collector_purge_rotation() {
     }
 
     let dropped = Arc::new(AtomicUsize::new(0));
-    let (started_tx, started_rx) = std::sync::mpsc::sync_channel(0);
-    let (finish_tx, finish_rx) = std::sync::mpsc::sync_channel(0);
+    let (started_tx, started_rx) = mpsc::sync_channel(0);
+    let (finish_tx, finish_rx) = mpsc::sync_channel(0);
     let outer = Arc::new(PrivateCollector::new());
     let guard = Guard::new();
     let worker = {
@@ -1442,8 +1468,8 @@ fn private_collector_purge_rotation() {
     };
     started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
 
-    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(0);
-    let (purged_tx, purged_rx) = std::sync::mpsc::sync_channel(0);
+    let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+    let (purged_tx, purged_rx) = mpsc::sync_channel(0);
     let purger = {
         let dropped = dropped.clone();
         thread::spawn(move || {
@@ -1455,7 +1481,7 @@ fn private_collector_purge_rotation() {
     entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(matches!(
         purged_rx.recv_timeout(Duration::from_millis(20)),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        Err(mpsc::RecvTimeoutError::Timeout)
     ));
     finish_tx.send(()).unwrap();
     assert_eq!(purged_rx.recv_timeout(Duration::from_secs(10)).unwrap(), 1);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.12.0
+
+* API update: `SendGuard` for `Guard` that has a global effect and can be sent.
+* API update: `Guard::is_fallback` is now `Guard::is_global`.
+
 ## 4.11.0
 
 * `Guard::new` no longer panics when the thread-local collector cannot be allocated; this makes `Guard::new` infallible as long as the memory allocator does not abort on failure.

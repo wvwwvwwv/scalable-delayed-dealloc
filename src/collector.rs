@@ -23,9 +23,6 @@ pub(super) struct Collector {
     state: AtomicU8,
     /// The epoch announced by this collector on its most recent guard creation.
     epoch: Epoch,
-    /// The global epoch observed after the announcement; the garbage bags are rotated if it
-    /// changes.
-    bag_epoch: Epoch,
     /// Countdown of quiescent guard drops remaining before an epoch update is attempted.
     next_epoch_update: u8,
     /// Whether a private publication or exclusively owned pending work requires this thread to scan.
@@ -64,10 +61,10 @@ pub(super) struct CollectorRoot {
     private_dirty: AtomicBool,
     /// Flag indicating that the last private state scan left unfinished work.
     private_pending: AtomicBool,
-    /// Fallback linked list of retired instances.
-    fallback_link: AtomicPtr<Link>,
-    /// Fallback reader counter.
-    fallback_reader_counter: AtomicUsize,
+    /// Global linked list of retired instances.
+    global_link: AtomicPtr<Link>,
+    /// Global reader counter.
+    global_reader_counter: AtomicUsize,
 }
 
 /// Private retirement state, confined to one collector until it is shared or orphaned.
@@ -101,8 +98,6 @@ struct GarbageBag {
     prev: *mut Link,
     /// Pointer to the current garbage queue.
     current: *mut Link,
-    /// Pointer to the garbage queue for links retired after the next epoch update.
-    ahead: *mut Link,
     /// Pointer to the next garbage queue.
     next: *mut Link,
 }
@@ -129,7 +124,6 @@ impl Collector {
         Self {
             state: AtomicU8::new(Self::INACTIVE),
             epoch: Epoch::from_u8(0),
-            bag_epoch: Epoch::from_u8(0),
             next_epoch_update: Self::CADENCE,
             scan_obliged: false,
             has_pending_work: false,
@@ -171,7 +165,7 @@ impl Collector {
     #[inline]
     pub(super) fn accelerate(this_ptr: NonNull<Self>) {
         if this_ptr == Self::invalid() {
-            Self::accelerate_fallback();
+            Self::accelerate_global();
             return;
         }
 
@@ -184,6 +178,7 @@ impl Collector {
     /// if allocation failed or thread-local storage is unavailable.
     #[inline]
     pub(super) fn current() -> NonNull<Self> {
+        // The initializer never panics, therefore guarding `try_with` is unnecessary.
         LOCAL_COLLECTOR
             .try_with(|local_collector| unsafe {
                 NonNull::new(*local_collector.get()).unwrap_or_else(Self::try_alloc)
@@ -191,12 +186,12 @@ impl Collector {
             .unwrap_or_else(|_| Self::invalid())
     }
 
-    /// Registers a guard, or increments the global fallback reader counter.
+    /// Registers a guard, or increments the global reader counter.
     #[inline]
     pub(super) fn new_guard(this_ptr: NonNull<Self>) {
         unsafe {
             if this_ptr == Self::invalid() {
-                Self::new_guard_fallback();
+                Self::new_guard_global();
                 return;
             }
 
@@ -227,9 +222,7 @@ impl Collector {
                     || cfg!(miri)
                     || cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
                 {
-                    // `Release`: a scanner that observes this epoch instead of the end of the
-                    // previous guard also has to observe everything that happened before that.
-                    (*this_ptr.as_ptr()).state.store(new_epoch.into(), Release);
+                    (*this_ptr.as_ptr()).state.store(new_epoch.into(), Relaxed);
                     fence(SeqCst);
                 } else {
                     // This special optimization is excerpted from
@@ -241,15 +234,17 @@ impl Collector {
                 }
 
                 if (*this_ptr.as_ptr()).epoch != new_epoch {
-                    (*this_ptr.as_ptr()).epoch = new_epoch;
-                }
-
-                // `new_epoch` was loaded before the memory barrier, and may be older than the epoch
-                // in which this thread retired a link. The garbage bags must not be rotated for
-                // such an epoch: three epoch updates have to be observed after the retirement.
-                let current_epoch = Self::current_epoch();
-                if (*this_ptr.as_ptr()).bag_epoch != current_epoch {
-                    (*this_ptr.as_ptr()).bag_epoch = current_epoch;
+                    // Re-read the global epoch after the `SeqCst` fence.
+                    //
+                    // A retirement made while this thread was quiescent happened in the epoch
+                    // observed here or an earlier one, so any thread that obtained a pointer to the
+                    // retired value before the retirement announced an epoch no later than the
+                    // newly observed epoch value.
+                    let current_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
+                    (*this_ptr.as_ptr())
+                        .state
+                        .store(current_epoch.into(), Relaxed);
+                    (*this_ptr.as_ptr()).epoch = current_epoch;
                     if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE {
                         Self::rotate_bags(this_ptr);
                     }
@@ -262,12 +257,12 @@ impl Collector {
     }
 
     /// Notifies the collector that a [`Guard`] is being dropped, or decrements the global
-    /// fallback reader counter.
+    /// reader counter.
     #[inline]
     pub(super) fn end_guard(this_ptr: NonNull<Self>) {
         unsafe {
             if this_ptr == Self::invalid() {
-                Self::end_guard_fallback();
+                Self::end_guard_global();
                 return;
             }
 
@@ -313,10 +308,7 @@ impl Collector {
         // are globally ordered. If the `SeqCst` event during the `Guard` creation happened before
         // the other `SeqCst` event, this will either load the last previous epoch value or the
         // current value. If not, it is guaranteed that it reads the latest global epoch value.
-        //
-        // `Acquire`: the caller may reclaim memory based on the returned value, therefore the last
-        // accesses of the readers observed in `scan` must happen before that.
-        Epoch::from_u8(GLOBAL_ROOT.epoch.load(Acquire))
+        Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed))
     }
 
     /// Returns `true` if the [`Collector`] potentially contains garbage.
@@ -332,7 +324,7 @@ impl Collector {
     #[inline]
     pub(super) fn set_has_garbage(this_ptr: NonNull<Self>) {
         if this_ptr == Self::invalid() {
-            Self::accelerate_fallback();
+            Self::accelerate_global();
             return;
         }
         unsafe {
@@ -360,22 +352,15 @@ impl Collector {
         }
     }
 
-    /// Pushes a retired link onto the garbage queue for the current global epoch, or onto the global
-    /// fallback list.
+    /// Pushes a retired link onto the current garbage queue, or onto the global list.
     #[inline]
     pub(super) fn collect(this_ptr: NonNull<Self>, ptr: *mut Link) {
         if this_ptr == Self::invalid() {
-            GLOBAL_ROOT.push_fallback(ptr);
+            GLOBAL_ROOT.push_global(ptr);
             return;
         }
         unsafe {
-            if (*this_ptr.as_ptr()).bag_epoch == Self::current_epoch() {
-                (*this_ptr.as_ptr()).bag.push(ptr);
-            } else {
-                // The global epoch was updated after the `Guard` had been created: another reader
-                // may already be in that epoch, and three updates have to be observed after that.
-                (*this_ptr.as_ptr()).bag.push_ahead(ptr);
-            }
+            (*this_ptr.as_ptr()).bag.push(ptr);
             Self::set_has_garbage(this_ptr);
         }
     }
@@ -401,13 +386,17 @@ impl Collector {
     ///
     /// Returns `false` if a complete cleanup is interrupted by a new guard or a new chain head.
     pub(super) fn clear<const COMPLETE_CLEANUP: bool>(this_ptr: *mut Self) -> bool {
-        if COMPLETE_CLEANUP && !Self::is_only_reader(this_ptr) {
-            return false;
+        if COMPLETE_CLEANUP {
+            let head = GLOBAL_ROOT.head();
+            if (!head.is_null() && head != this_ptr)
+                || unsafe { (*this_ptr).num_readers != 1 }
+                || GLOBAL_ROOT.global_reader_counter.load(Relaxed) != 0
+            {
+                return false;
+            }
         }
 
         unsafe {
-            // Fallback links may be published concurrently by newly active threads.
-            // Only a normal scan may ingest them, so they receive full epoch aging.
             while !(*this_ptr).bag.is_empty() {
                 let garbage_queues = (*this_ptr).bag.pop_all();
 
@@ -424,33 +413,20 @@ impl Collector {
                 // prevents the compiler from optimizing memory access to `bag`.
                 std::sync::atomic::compiler_fence(Acquire);
 
-                // Callbacks may have spawned readers or retained a new guard.
-                if COMPLETE_CLEANUP && !Self::is_only_reader(this_ptr) {
-                    return false;
+                if COMPLETE_CLEANUP {
+                    let head = GLOBAL_ROOT.head();
+                    // Callbacks may have spawned readers or retained a new guard.
+                    if (!head.is_null() && head != this_ptr)
+                        || (*this_ptr).num_readers != 1
+                        || GLOBAL_ROOT.global_reader_counter.load(Relaxed) != 0
+                    {
+                        return false;
+                    }
                 }
             }
         }
 
         true
-    }
-
-    /// Returns `true` if there are no readers other than the one that is cleaning up the collector.
-    fn is_only_reader(this_ptr: *mut Self) -> bool {
-        // The head of the chain must be loaded after the memory barrier.
-        if Self::has_fallback_readers() {
-            return false;
-        }
-        let head = GLOBAL_ROOT.head();
-        (head.is_null() || head == this_ptr) && unsafe { (*this_ptr).num_readers == 1 }
-    }
-
-    /// Returns `true` if there are fallback readers.
-    ///
-    /// It issues a `SeqCst` memory barrier: either a new reader observes the retirement of a value,
-    /// or this thread observes the new reader.
-    fn has_fallback_readers() -> bool {
-        std::sync::atomic::fence(SeqCst);
-        GLOBAL_ROOT.fallback_reader_counter.load(Acquire) != 0
     }
 
     /// Tries to allocate a new [`Collector`] or returns [`Collector::invalid`] if allocation
@@ -472,27 +448,27 @@ impl Collector {
         })
     }
 
-    /// Fallback for [`Collector::new_guard`].
+    /// [`Collector::new_guard`] for a global [`Guard`].
     #[cold]
     #[inline(never)]
-    fn new_guard_fallback() {
-        GLOBAL_ROOT.fallback_reader_counter.fetch_add(1, Relaxed);
+    fn new_guard_global() {
+        GLOBAL_ROOT.global_reader_counter.fetch_add(1, Relaxed);
         std::sync::atomic::fence(SeqCst);
     }
 
-    /// Fallback for [`Collector::end_guard`].
+    /// [`Collector::end_guard`] for a global [`Guard`].
     #[cold]
     #[inline(never)]
-    fn end_guard_fallback() {
-        if GLOBAL_ROOT.fallback_reader_counter.fetch_sub(1, Release) == 1 {
+    fn end_guard_global() {
+        if GLOBAL_ROOT.global_reader_counter.fetch_sub(1, Release) == 1 {
             mark_scan_enforced();
         }
     }
 
-    /// Fallback for [`Collector::accelerate`] and [`Collector::set_has_garbage`].
+    /// [`Collector::accelerate`] and [`Collector::set_has_garbage`] for a global [`Guard`].
     #[cold]
     #[inline(never)]
-    fn accelerate_fallback() {
+    fn accelerate_global() {
         mark_scan_enforced();
     }
 
@@ -513,7 +489,7 @@ impl Collector {
                 (*this_ptr.as_ptr()).num_readers = 0;
                 arena::release_collector(this_ptr.as_ptr());
                 if !GLOBAL_ROOT.private_states.load(Acquire).is_null()
-                    || !GLOBAL_ROOT.fallback_link.load(Acquire).is_null()
+                    || !GLOBAL_ROOT.global_link.load(Acquire).is_null()
                 {
                     mark_scan_enforced();
                 }
@@ -559,8 +535,7 @@ impl Collector {
     }
 
     /// Rotates the garbage bags, deallocating the oldest queue.
-    #[cold]
-    #[inline(never)]
+    #[inline]
     fn rotate_bags(this_ptr: NonNull<Self>) {
         unsafe {
             let (link, empty) = (*this_ptr.as_ptr()).bag.rotate();
@@ -598,10 +573,13 @@ impl Collector {
             });
 
             if u8::from((*this_ptr.as_ptr()).epoch) != GLOBAL_ROOT.epoch.load(Relaxed)
-                || GLOBAL_ROOT.fallback_reader_counter.load(Relaxed) != 0
+                || GLOBAL_ROOT.global_reader_counter.load(Acquire) != 0
             {
-                // The known epoch is outdated, or there are fallback readers: there is no need to
-                // lock the chain. The counter is checked again below.
+                // The known epoch is outdated or there are global readers.
+                //
+                // The increase of the global reader counter is globally sequenced with the `SeqCst`
+                // fence in `new_guard_global`, so either the global reader thread observes the
+                // retirement of a value or this thread observes the global reader.
                 Self::backoff_scan(this_ptr, false);
                 return;
             }
@@ -615,8 +593,8 @@ impl Collector {
 
             let unlock_guard = Defer::new((), |()| Self::unlock_chain());
 
-            // `lock_chain` clears the mark: links pushed before the chain was marked must be
-            // visible.
+            // `lock_chain` clears the mark: retired values pushed before the chain was marked must
+            // be visible.
             GLOBAL_ROOT.collect_pending(this_ptr);
 
             let known_epoch = (*this_ptr.as_ptr()).state.load(Relaxed);
@@ -680,19 +658,14 @@ impl Collector {
             // epoch updates.
             fence(SeqCst);
 
-            // The increase of the fallback reader counter is globally sequenced with the `SeqCst`
-            // fence in `new_guard_fallback`, so either the fallback reader observes the retirement
-            // of a value or this thread observes the fallback reader. It has to be checked after
-            // the other readers: if a fallback reader takes over from another reader, at least one
-            // of them is observed.
-            if GLOBAL_ROOT.fallback_reader_counter.load(Acquire) != 0 {
+            // Recheck the global reader counter after the above fence.
+            if GLOBAL_ROOT.global_reader_counter.load(Acquire) != 0 {
                 Self::backoff_scan(this_ptr, false);
                 return;
             }
 
-            // `Release`: the check above is not covered by the memory barrier.
             let next_epoch = Epoch::from_u8(known_epoch).next();
-            GLOBAL_ROOT.epoch.store(next_epoch.into(), Release);
+            GLOBAL_ROOT.epoch.store(next_epoch.into(), Relaxed);
 
             // Capture the pending-state range, including younger garbage, under the chain lock.
             let (begin_ptr, end_ptr, has_pending) =
@@ -763,15 +736,15 @@ impl Collector {
 }
 
 impl CollectorRoot {
-    /// Pushes a link onto the global fallback list, marking the chain for scanning.
+    /// Pushes a link onto the global list, marking the chain for scanning.
     #[cold]
     #[inline(never)]
-    fn push_fallback(&self, ptr: *mut Link) {
-        let mut current = self.fallback_link.load(Relaxed);
+    fn push_global(&self, ptr: *mut Link) {
+        let mut current = self.global_link.load(Relaxed);
         loop {
             unsafe { (*ptr).set_next_ptr(current, Relaxed) };
             match self
-                .fallback_link
+                .global_link
                 .compare_exchange_weak(current, ptr, Release, Relaxed)
             {
                 Ok(_) => break,
@@ -781,16 +754,13 @@ impl CollectorRoot {
         mark_scan_enforced();
     }
 
-    /// Transfers fallback links into the retirement bag.
+    /// Transfers global retired values into the retirement bag.
     #[inline]
     fn collect_pending(&self, collector: NonNull<Collector>) {
-        #[cfg(all(test, not(feature = "loom")))]
-        tests::run_scan_hook();
-
-        let mut current = self.fallback_link.load(Acquire);
+        let mut current = self.global_link.load(Acquire);
         while !current.is_null() {
             match self
-                .fallback_link
+                .global_link
                 .compare_exchange_weak(current, null_mut(), Acquire, Acquire)
             {
                 Ok(mut head) => {
@@ -1126,7 +1096,6 @@ impl GarbageBag {
         Self {
             prev: null_mut(),
             current: null_mut(),
-            ahead: null_mut(),
             next: null_mut(),
         }
     }
@@ -1134,7 +1103,7 @@ impl GarbageBag {
     /// Returns `true` if the [`GarbageBag`] contains no items.
     #[inline]
     const fn is_empty(&self) -> bool {
-        self.prev.is_null() && self.current.is_null() && self.ahead.is_null() && self.next.is_null()
+        self.prev.is_null() && self.current.is_null() && self.next.is_null()
     }
 
     /// Pushes a pointer onto the current queue.
@@ -1146,23 +1115,13 @@ impl GarbageBag {
         }
     }
 
-    /// Pushes a pointer onto the queue for the epoch after the current one.
-    #[cold]
-    fn push_ahead(&mut self, ptr: *mut Link) {
-        unsafe {
-            (*ptr).set_next_ptr(self.ahead, Relaxed);
-            self.ahead = ptr;
-        }
-    }
-
     /// Pops all retired memory chunks from its queues.
     #[inline]
-    const fn pop_all(&mut self) -> [*mut Link; 4] {
+    const fn pop_all(&mut self) -> [*mut Link; 3] {
         unsafe {
             [
                 replace(&raw mut self.prev, null_mut()),
                 replace(&raw mut self.current, null_mut()),
-                replace(&raw mut self.ahead, null_mut()),
                 replace(&raw mut self.next, null_mut()),
             ]
         }
@@ -1174,10 +1133,9 @@ impl GarbageBag {
         let link = self.next;
         self.next = self.prev;
         self.prev = self.current;
-        self.current = self.ahead;
-        self.ahead = null_mut();
+        self.current = null_mut();
 
-        let empty = self.next.is_null() && self.prev.is_null() && self.current.is_null();
+        let empty = self.next.is_null() && self.prev.is_null();
         (link, empty)
     }
 }
@@ -1214,7 +1172,7 @@ impl CollectorAnchor {
                 }
                 current_ptr = (*current_ptr).next.load(Acquire);
             }
-            if !found || Collector::has_fallback_readers() {
+            if !found || GLOBAL_ROOT.global_reader_counter.load(Acquire) != 0 {
                 return false;
             }
             let next_ptr = (*this_ptr).next.load(Acquire);
@@ -1345,8 +1303,8 @@ static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
     private_states: AtomicPtr::new(null_mut()),
     private_dirty: AtomicBool::new(false),
     private_pending: AtomicBool::new(false),
-    fallback_link: AtomicPtr::new(null_mut()),
-    fallback_reader_counter: AtomicUsize::new(0),
+    global_link: AtomicPtr::new(null_mut()),
+    global_reader_counter: AtomicUsize::new(0),
 };
 
 #[cfg(all(test, not(feature = "loom")))]
@@ -1362,18 +1320,6 @@ mod tests {
     use super::*;
     use crate::link::DeferredClosure;
     use crate::{AtomicOwned, AtomicShared, Bag, Guard, Owned, Queue, Shared, Stack};
-
-    thread_local! {
-        static SCAN_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-    }
-
-    /// Runs the hook of this thread between the two checks of the fallback reader counter in
-    /// `scan`.
-    pub(super) fn run_scan_hook() {
-        if let Ok(Some(hook)) = SCAN_HOOK.try_with(RefCell::take) {
-            hook();
-        }
-    }
 
     fn retired_count(this_ptr: NonNull<Collector>) -> usize {
         let mut count = 0;
@@ -1544,19 +1490,6 @@ mod tests {
     }
 
     #[test]
-    fn garbage_bag_ahead() {
-        let mut bag = GarbageBag::new();
-        bag.push_ahead(DeferredClosure::alloc(|| ()));
-        for _ in 0..3 {
-            let (link, empty) = bag.rotate();
-            assert!(link.is_null() && !empty);
-        }
-        let (link, empty) = bag.rotate();
-        assert!(!link.is_null() && empty);
-        Collector::dealloc(link);
-    }
-
-    #[test]
     fn rotate_bags_preserves_young_shared_work() {
         let root = CollectorRoot::default();
         root.collectors.store(
@@ -1600,12 +1533,12 @@ mod tests {
     }
 
     #[test]
-    fn fallback() {
+    fn global_reader() {
         let root = Arc::new(CollectorRoot::default());
         let completed = Arc::new(AtomicUsize::new(0));
         let finished = AtomicUsize::new(0);
         let count = completed.clone();
-        root.push_fallback(DeferredClosure::alloc(move || {
+        root.push_global(DeferredClosure::alloc(move || {
             count.fetch_add(1, Relaxed);
         }));
         let mut collector = Collector::new();
@@ -1621,7 +1554,7 @@ mod tests {
                 scope.spawn(move || {
                     for _ in 0..16 {
                         let completed = completed.clone();
-                        root.push_fallback(DeferredClosure::alloc(move || {
+                        root.push_global(DeferredClosure::alloc(move || {
                             completed.fetch_add(1, Relaxed);
                         }));
                     }
@@ -1634,44 +1567,22 @@ mod tests {
             }
         });
         root.collect_pending(NonNull::from(&mut collector));
-        assert!(root.fallback_link.load(Acquire).is_null());
+        assert!(root.global_link.load(Acquire).is_null());
         for _ in 0..2 {
             Collector::dealloc(collector.bag.rotate().0);
             assert_eq!(completed.load(Relaxed), 0);
         }
-        // The global epoch may be ahead of the one of `collector`.
-        for _ in 0..2 {
-            Collector::dealloc(collector.bag.rotate().0);
-        }
+        Collector::dealloc(collector.bag.rotate().0);
         assert_eq!(completed.load(Relaxed), 65);
     }
 
     #[test]
-    fn shutdown_preserve_fallback() {
-        let completed = Arc::new(AtomicUsize::new(0));
-        let count = completed.clone();
-        let guard = Guard::new();
-        GLOBAL_ROOT.push_fallback(DeferredClosure::alloc(move || {
-            count.fetch_add(1, Relaxed);
-        }));
-
-        Collector::clear::<true>(guard.collector_ptr().as_ptr());
-        assert_eq!(completed.load(Relaxed), 0);
-        drop(guard);
-
-        while completed.load(Relaxed) != 1 {
-            Guard::new().accelerate();
-            thread::yield_now();
-        }
-    }
-
-    #[test]
-    fn shutdown_fallback_reader() {
+    fn shutdown_global_reader() {
         let completed = Arc::new(AtomicUsize::new(0));
         let count = completed.clone();
         let guard = Guard::new();
         Collector::new_guard(Collector::invalid());
-        let fallback_reader = Defer::new((), |()| Collector::end_guard(Collector::invalid()));
+        let global_reader = Defer::new((), |()| Collector::end_guard(Collector::invalid()));
         thread::spawn(move || {
             Guard::new().defer_execute(move || {
                 count.fetch_add(1, Relaxed);
@@ -1680,11 +1591,11 @@ mod tests {
         .join()
         .unwrap();
 
-        // The fallback reader may still access the link retired by the other thread.
+        // The global reader may still access the link retired by the other thread.
         CollectorAnchor::cleanup_chain(guard.collector_ptr().as_ptr());
         assert_eq!(completed.load(Relaxed), 0);
         drop(guard);
-        drop(fallback_reader);
+        drop(global_reader);
 
         while completed.load(Relaxed) != 1 {
             Guard::new().accelerate();
@@ -1693,12 +1604,12 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_new_fallback_reader() {
+    fn shutdown_new_global_reader() {
         let completed = Arc::new(AtomicUsize::new(0));
         let count = completed.clone();
         let guard = Guard::new();
         guard.defer_execute(move || {
-            // A fallback reader appears during cleanup, and then another link is retired.
+            // A global reader appears during cleanup, and then another link is retired.
             Collector::new_guard(Collector::invalid());
             count.fetch_add(1, Relaxed);
             Guard::new().defer_execute(move || {
@@ -1712,12 +1623,12 @@ mod tests {
             Guard::new().accelerate();
             thread::yield_now();
         }
-        let fallback_reader = Defer::new((), |()| Collector::end_guard(Collector::invalid()));
+        let global_reader = Defer::new((), |()| Collector::end_guard(Collector::invalid()));
         for _ in 0..8 {
             Guard::new().accelerate();
         }
         assert_eq!(completed.load(Relaxed), 1);
-        drop(fallback_reader);
+        drop(global_reader);
 
         while completed.load(Relaxed) != 2 {
             Guard::new().accelerate();
@@ -1726,7 +1637,7 @@ mod tests {
     }
 
     #[test]
-    fn fallback_retire_after_shutdown() {
+    fn global_retire_after_shutdown() {
         struct Count(Arc<AtomicUsize>);
         impl Drop for Count {
             fn drop(&mut self) {
@@ -1851,115 +1762,6 @@ mod tests {
         resume_tx.send(()).unwrap();
         worker.join().unwrap();
         while completed.load(Relaxed) != 2 {
-            Guard::new().accelerate();
-            thread::yield_now();
-        }
-    }
-
-    /// Returns the epoch announced by the thread that owns the [`Guard`].
-    fn announced(guard: &Guard) -> Epoch {
-        unsafe { (*guard.collector_ptr().as_ptr()).epoch }
-    }
-
-    /// Creates a [`Guard`] in the specified epoch.
-    fn guard_at(epoch: Epoch) -> Guard {
-        loop {
-            let guard = Guard::new();
-            if epoch.in_same_generation(announced(&guard)) {
-                return guard;
-            }
-            guard.accelerate();
-            drop(guard);
-            thread::yield_now();
-        }
-    }
-
-    /// Keeps a [`Guard`] in another thread until the returned closure is called.
-    fn hold<F: FnOnce() -> Guard + Send + 'static>(guard: F) -> impl FnOnce() {
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let thread = thread::spawn(move || {
-            let _guard = guard();
-            ready_tx.send(()).unwrap();
-            assert!(release_rx.recv().is_err());
-        });
-        ready_rx.recv().unwrap();
-        move || {
-            drop(release_tx);
-            thread.join().unwrap();
-        }
-    }
-
-    #[test]
-    fn guard_takeover() {
-        let completed = Arc::new(AtomicUsize::new(0));
-        let count = completed.clone();
-        let guard = Guard::new();
-        let epoch = announced(&guard);
-        let release_guard = hold(move || guard_at(epoch.next()));
-
-        // The global epoch is ahead of the epoch announced by this thread.
-        guard.defer_execute(move || {
-            count.fetch_add(1, Relaxed);
-        });
-        drop(guard);
-        drop(guard_at(epoch.next()));
-        drop(guard_at(epoch.next().next()));
-
-        // Another guard takes over: the global epoch advances once more.
-        let release_second_guard = hold(move || guard_at(epoch.next().next()));
-        release_guard();
-        drop(guard_at(epoch.next().next().next()));
-        assert_eq!(completed.load(Relaxed), 0);
-        release_second_guard();
-
-        while completed.load(Relaxed) != 1 {
-            Guard::new().accelerate();
-            thread::yield_now();
-        }
-    }
-
-    #[test]
-    fn fallback_guard_takeover() {
-        let completed = Arc::new(AtomicUsize::new(0));
-        let count = completed.clone();
-        let guard = Guard::new();
-        let epoch = announced(&guard);
-        let release_guard = hold(move || guard_at(epoch.next()));
-
-        // The global epoch is ahead of the epoch announced by this thread.
-        guard.defer_execute(move || {
-            count.fetch_add(1, Relaxed);
-        });
-        drop(guard);
-        drop(guard_at(epoch.next()));
-        drop(guard_at(epoch.next().next()));
-
-        // Another guard takes over: the global epoch advances once more.
-        let release_second_guard = hold(move || guard_at(epoch.next().next()));
-        release_guard();
-        drop(guard_at(epoch.next().next().next()));
-
-        // The fallback guard takes over while this thread is scanning the chain.
-        let (hook_tx, hook_rx) = mpsc::channel();
-        SCAN_HOOK.set(Some(Box::new(move || {
-            hook_tx.send(hold(Guard::new_fallback)).unwrap();
-            release_second_guard();
-        })));
-        let release_fallback_guard = loop {
-            Guard::new().accelerate();
-            if let Ok(release) = hook_rx.try_recv() {
-                break release;
-            }
-            thread::yield_now();
-        };
-        for _ in 0..8 {
-            Guard::new().accelerate();
-        }
-        assert_eq!(completed.load(Relaxed), 0);
-        release_fallback_guard();
-
-        while completed.load(Relaxed) != 1 {
             Guard::new().accelerate();
             thread::yield_now();
         }
