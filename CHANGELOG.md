@@ -2,6 +2,7 @@
 
 ## 4.12.0
 
+* Fix a use-after-free issue in `EBR` due to a `Guard` witnessing outdated epoch values: [`PR19`](https://codeberg.org/wvwwvwwv/scalable-delayed-dealloc/pulls/19) by [`earnify`](https://codeberg.org/earnify).
 * API update: `SendGuard` for `Guard` that has a global effect and can be sent.
 * API update: `Guard::is_fallback` is now `Guard::is_global`.
 
