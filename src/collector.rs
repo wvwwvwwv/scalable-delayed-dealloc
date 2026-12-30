@@ -394,6 +394,9 @@ impl Collector {
     /// Returns `false` if a complete cleanup is interrupted by a new guard or a new chain head.
     pub(super) fn clear<const COMPLETE_CLEANUP: bool>(this_ptr: *mut Self) -> bool {
         if COMPLETE_CLEANUP {
+            // Either a new reader observes the retirement of a value, or this thread observes the
+            // new reader.
+            std::sync::atomic::fence(SeqCst);
             let head = GLOBAL_ROOT.head();
             if (!head.is_null() && head != this_ptr)
                 || unsafe { (*this_ptr).num_readers != 1 }
@@ -421,6 +424,7 @@ impl Collector {
                 std::sync::atomic::compiler_fence(Acquire);
 
                 if COMPLETE_CLEANUP {
+                    std::sync::atomic::fence(SeqCst);
                     let head = GLOBAL_ROOT.head();
                     // Callbacks may have spawned readers or retained a new guard.
                     if (!head.is_null() && head != this_ptr)
@@ -1179,6 +1183,8 @@ impl CollectorAnchor {
                 }
                 current_ptr = (*current_ptr).next.load(Acquire);
             }
+            // See `Collector::clear`.
+            std::sync::atomic::fence(SeqCst);
             if !found || GLOBAL_ROOT.global_reader_counter.load(Acquire) != 0 {
                 return false;
             }
