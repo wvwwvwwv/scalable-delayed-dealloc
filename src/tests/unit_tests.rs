@@ -294,16 +294,18 @@ fn send_guard() {
         let ptr = shared_clone.get_guarded_ptr(&send_guard);
         drop(shared_clone);
 
-        assert_eq!(ptr.as_ref().map(|value| *value), Some(42));
+        barrier_clone.wait();
         barrier_clone.wait();
         assert_eq!(ptr.as_ref().map(|value| *value), Some(42));
     });
 
-    drop(shared);
+    // This thread has to retire the value: `accelerate` doesn't reclaim it otherwise.
     barrier.wait();
+    drop(shared);
     for _ in 0..16 {
         Guard::new().accelerate();
     }
+    barrier.wait();
     assert!(thread.join().is_ok());
 }
 
