@@ -26,6 +26,10 @@ pub struct Guard {
 /// protection is not tied to the thread that created it. It is backed by a [`Guard`] registered
 /// with the global reader counter, which may experience contention when many threads create or drop
 /// [`SendGuard`] concurrently.
+///
+/// Apart from contention on the atomic counter, as long as any [`SendGuard`] exists, the global
+/// epoch cannot advance and no values in garbage queues become reclaimable. Keep the [`SendGuard`]
+/// alive only for a short time.
 #[derive(Debug)]
 pub struct SendGuard {
     /// Global [`Guard`] owned by this [`SendGuard`].
