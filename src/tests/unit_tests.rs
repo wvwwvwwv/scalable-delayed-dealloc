@@ -541,6 +541,66 @@ fn atomic_pointer_publication() {
 }
 
 #[test]
+fn outdated_epoch() {
+    // - T1: a guard, epoch: 0.
+    // - T3: epoch: 0 -> 1 -> 2.
+    // - T2: a guard in epoch 2 -> load the value.
+    // - T1: retire the value -> a guard, may still load epoch 1 -> another guard, load epoch 2.
+    // - T3: epoch: 2 -> 3, since T2 is in epoch 2.
+    // - T1: a guard, load epoch 3 -> free the value if epoch 1 was counted.
+    // - T2: read the value -> use-after-free.
+    fn advance() {
+        let epoch = Guard::new().epoch();
+        for _ in 0..4 {
+            if Guard::new().epoch() == epoch {
+                Guard::new().accelerate();
+            }
+        }
+    }
+
+    for _ in 0..16 {
+        let value = AtomicOwned::new([1, 2, 3]);
+        // `Relaxed`: T1 cannot load an outdated epoch if it is synchronized with T3.
+        let step = AtomicUsize::new(0);
+        let wait = |target| {
+            while step.load(Relaxed) != target {
+                thread::yield_now();
+            }
+        };
+        let guards = || (0..4).for_each(|_| drop(Guard::new()));
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                guards();
+                step.store(1, Relaxed);
+                wait(3);
+                drop(value.swap((None, Tag::None), AcqRel));
+                guards();
+                step.store(4, Relaxed);
+                wait(5);
+                guards();
+                step.store(6, Relaxed);
+            });
+            scope.spawn(|| {
+                wait(2);
+                guards();
+                let guard = Guard::new();
+                let ptr = value.load(Acquire, &guard);
+                step.store(3, Relaxed);
+                wait(6);
+                assert_eq!(ptr.as_ref(), Some(&[1, 2, 3]));
+            });
+            wait(1);
+            advance();
+            advance();
+            step.store(2, Relaxed);
+            wait(4);
+            advance();
+            step.store(5, Relaxed);
+        });
+    }
+}
+
+#[test]
 fn atomic_owned_update_tag_if() {
     struct Payload(usize, Arc<AtomicUsize>);
     impl Drop for Payload {
