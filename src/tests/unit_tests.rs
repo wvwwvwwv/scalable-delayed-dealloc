@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
 use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, fence};
 use std::sync::mpsc;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, sleep};
@@ -2417,13 +2417,13 @@ fn advance_epoch() {
 
 #[test]
 fn epoch_synchronization() {
-    // `Guard::epoch` is used to decide if a value can be dropped, like in `scc::HashIndex`.
+    // `Guard::epoch` is used to decide if a value can be dropped.
     //
     // - T1: a guard in epoch 0.
     // - T2: epoch: 0 -> 1 -> a guard in epoch 1 -> load the pointer.
     // - T1: remove the pointer in epoch 0 -> epoch: 1 -> 2 -> a guard in epoch 2.
     // - T2: read the value -> drop the guard -> epoch: 2 -> 3.
-    // - T1: load epoch 3 -> drop the value -> data race if it is not synchronized with T2.
+    // - T1: load epoch 3 -> fence -> drop the value.
     let mut value = [1, 2, 3];
     let ptr = AtomicPtr::new(&raw mut value);
     // `Relaxed`: the threads must only be synchronized by the guards.
@@ -2446,6 +2446,7 @@ fn epoch_synchronization() {
             step.store(3, Relaxed);
             wait(4);
             if (0..16).any(|_| guard.epoch() == removed.next_generation()) {
+                fence(Acquire); // `epoch()` does not synchronize.
                 unsafe { *value = [0; 3] };
             }
         });

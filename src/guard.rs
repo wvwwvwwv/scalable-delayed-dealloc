@@ -97,8 +97,9 @@ impl Guard {
     /// The returned epoch can be ahead of the thread's announced epoch. A retired value can be
     /// safely dropped once the global epoch advances by three.
     ///
-    /// Uses the `Acquire` ordering to load the global epoch value because the caller may reclaim
-    /// memory without a [`Guard`] having witnessed three epoch advances.
+    /// The same [`Guard`] can return different epoch values. In this case, this thread may not be
+    /// adequately synchronized with other producer threads, so dropping a retired value may need
+    /// additional synchronization.
     ///
     /// # Examples
     ///

@@ -294,10 +294,7 @@ impl Collector {
         // are globally ordered. If the `SeqCst` event during the `Guard` creation happened before
         // the other `SeqCst` event, this will either load the last previous epoch value or the
         // current value. If not, it is guaranteed that it reads the latest global epoch value.
-        //
-        // `Acquire`: the caller may reclaim memory based on an epoch that was updated after the
-        // `SeqCst` fence, and the last accesses of the other threads must happen before that.
-        Epoch::from_u8(GLOBAL_ROOT.epoch.load(Acquire))
+        Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed))
     }
 
     /// Returns `true` if the [`Collector`] potentially contains garbage.
@@ -675,9 +672,8 @@ impl Collector {
                 return;
             }
 
-            // `Release`: the end of a global guard observed above is not covered by the fence.
             let next_epoch = Epoch::from_u8(known_epoch).next();
-            GLOBAL_ROOT.epoch.store(next_epoch.into(), Release);
+            GLOBAL_ROOT.epoch.store(next_epoch.into(), Relaxed);
 
             // Capture the pending-state range, including younger garbage, under the chain lock.
             let (begin_ptr, end_ptr, has_pending) =
