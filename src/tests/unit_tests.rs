@@ -1,9 +1,10 @@
 use std::cell::Cell;
 use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, RefUnwindSafe, UnwindSafe, catch_unwind};
+use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
 use std::sync::mpsc;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, sleep};
@@ -2401,5 +2402,127 @@ fn stack_mpsc() {
     while INST_CNT.load(Relaxed) != 0 {
         Guard::new().accelerate();
         thread::yield_now();
+    }
+}
+
+/// Updates the global epoch, unless there is a [`Guard`] in an older epoch.
+fn advance_epoch() {
+    let epoch = Guard::new().epoch();
+    for _ in 0..8 {
+        if Guard::new().epoch() == epoch {
+            Guard::new().accelerate();
+        }
+    }
+}
+
+#[test]
+fn epoch_synchronization() {
+    // `Guard::epoch` is used to decide if a value can be dropped, like in `scc::HashIndex`.
+    //
+    // - T1: a guard in epoch 0.
+    // - T2: epoch: 0 -> 1 -> a guard in epoch 1 -> load the pointer.
+    // - T1: remove the pointer in epoch 0 -> epoch: 1 -> 2 -> a guard in epoch 2.
+    // - T2: read the value -> drop the guard -> epoch: 2 -> 3.
+    // - T1: load epoch 3 -> drop the value -> data race if it is not synchronized with T2.
+    let mut value = [1, 2, 3];
+    let ptr = AtomicPtr::new(&raw mut value);
+    // `Relaxed`: the threads must only be synchronized by the guards.
+    let step = AtomicUsize::new(0);
+    let wait = |target| {
+        while step.load(Relaxed) < target {
+            thread::yield_now();
+        }
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let guard = Guard::new();
+            let removed = guard.epoch();
+            step.store(1, Relaxed);
+            wait(2);
+            let value = ptr.swap(null_mut(), Relaxed);
+            drop(guard);
+            advance_epoch();
+            let guard = Guard::new();
+            step.store(3, Relaxed);
+            wait(4);
+            if (0..16).any(|_| guard.epoch() == removed.next_generation()) {
+                unsafe { *value = [0; 3] };
+            }
+        });
+        wait(1);
+        advance_epoch();
+        let guard = Guard::new();
+        let value = ptr.load(Relaxed);
+        step.store(2, Relaxed);
+        wait(3);
+        assert_eq!(unsafe { *value }, [1, 2, 3]);
+        drop(guard);
+        advance_epoch();
+        step.store(4, Relaxed);
+    });
+}
+
+#[test]
+fn send_guard_synchronization() {
+    // `SendGuard` takes over from another guard while the epoch is being updated.
+    //
+    // - T1: a guard in epoch 0.
+    // - T3: epoch: 0 -> 1.
+    // - T2: a guard in epoch 1 -> load the value.
+    // - T1: retire the value in epoch 0 -> a guard in epoch 1.
+    // - T3: epoch: 1 -> 2.
+    // - T1: a guard in epoch 2.
+    // - T3: scan, there is no global guard.
+    // - T2: `SendGuard` -> drop the first guard -> read the value -> drop `SendGuard`.
+    // - T3: T2 is inactive, there is no global guard again -> epoch: 2 -> 3.
+    // - T1: a guard in epoch 3 -> free the value -> data race if it is not synchronized with T3.
+    for _ in 0..16 {
+        let value = AtomicOwned::new([1, 2, 3]);
+        let step = AtomicUsize::new(0);
+        let wait = |target| {
+            while step.load(Relaxed) < target {
+                thread::yield_now();
+            }
+        };
+        let guards = || (0..4).for_each(|_| drop(Guard::new()));
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                guards();
+                step.store(1, Relaxed);
+                wait(3);
+                drop(value.swap((None, Tag::None), AcqRel));
+                guards();
+                step.store(4, Relaxed);
+                wait(5);
+                guards();
+                step.store(6, Relaxed);
+                wait(8);
+                guards();
+            });
+            scope.spawn(|| {
+                wait(2);
+                let guard = Guard::new();
+                let ptr = value.load(Acquire, &guard).as_ptr();
+                step.store(3, Relaxed);
+                wait(7);
+                let send_guard = SendGuard::new();
+                drop(guard);
+                let value = unsafe { *ptr };
+                drop(send_guard);
+                step.store(8, Relaxed);
+                assert_eq!(value, [1, 2, 3]);
+            });
+            wait(1);
+            advance_epoch();
+            step.store(2, Relaxed);
+            wait(4);
+            advance_epoch();
+            step.store(5, Relaxed);
+            wait(6);
+            let guard = Guard::new();
+            guard.accelerate();
+            step.store(7, Relaxed);
+            drop(guard);
+        });
     }
 }
