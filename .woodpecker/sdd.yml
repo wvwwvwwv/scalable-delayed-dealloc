@@ -1,0 +1,62 @@
+steps:
+  test:
+    when:
+      event: [push, pull_request]
+    image: rust
+    commands:
+      - cargo test
+      - cargo test --release
+  test-32-bit:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - apt-get update
+      - apt-get -y install gcc-multilib
+      - rustup target add i686-unknown-linux-gnu
+      - cargo test --target i686-unknown-linux-gnu
+  linter:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - rustup default $RUST
+      - rustup component add rustfmt
+      - rustup component add clippy
+      - cargo fmt --check
+      - cargo clippy --all
+      - cargo clippy -p sdd --all-targets -- -D warnings
+      - cargo doc --document-private-items
+  msrv:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - cargo install cargo-msrv --locked
+      - cargo msrv verify
+  miri:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+      MIRIFLAGS: "-Zmiri-strict-provenance"
+    commands:
+      - rustup default nightly
+      - rustup component add miri
+      - cargo miri test
+  loom:
+    when:
+      event: [push, pull_request]
+    image: rust
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - rustup default $RUST
+      - cargo test --features loom --release --lib
