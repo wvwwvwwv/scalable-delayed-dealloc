@@ -94,9 +94,11 @@ impl Guard {
 
     /// Returns the current global epoch while this [`Guard`] is active.
     ///
-    /// The returned epoch can be one advance ahead of the thread's announced epoch.
-    /// Normal garbage bags require three rotations across observed epochs before reclamation;
-    /// the value returned here does not itself guarantee destruction.
+    /// The returned epoch can be ahead of the thread's announced epoch. A retired value can be
+    /// safely dropped once the global epoch advances by three.
+    ///
+    /// Uses the `Acquire` ordering to load the global epoch value because the caller may reclaim
+    /// memory without a [`Guard`] having witnessed three epoch advances.
     ///
     /// # Examples
     ///
@@ -122,20 +124,17 @@ impl Guard {
     /// drop(owned);
     /// assert!(!DROPPED.load(Relaxed));
     ///
-    /// while Guard::new().epoch() == epoch_before {
-    ///     assert!(!DROPPED.load(Relaxed));
-    /// }
+    /// let mut current_epoch = epoch_before;
     ///
-    /// while Guard::new().epoch() == epoch_before.next() {
-    ///     assert!(!DROPPED.load(Relaxed));
-    /// }
-    ///
-    /// while Guard::new().epoch() == epoch_before.next().next() {
-    ///     assert!(!DROPPED.load(Relaxed));
+    /// for _ in 0..4 {
+    ///     while Guard::new().epoch() == current_epoch {
+    ///         assert!(!DROPPED.load(Relaxed));
+    ///     }
+    ///     current_epoch = current_epoch.next();
     /// }
     ///
     /// assert!(DROPPED.load(Relaxed));
-    /// assert_eq!(Guard::new().epoch(), epoch_before.next().next().next());
+    /// assert_eq!(Guard::new().epoch(), current_epoch);
     /// ```
     #[inline]
     #[must_use]

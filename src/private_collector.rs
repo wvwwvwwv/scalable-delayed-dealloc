@@ -14,9 +14,8 @@ use super::{Guard, Owned, Shared};
 ///
 /// When the [`PrivateCollector`] is dropped, it performs aggressive reclamation: it deallocates
 /// all remaining memory chunks that it has collected without checking for active
-/// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointers to those chunks.
-/// Queued instances become eligible for periodic reclamation after three global epoch
-/// advances from their retirement epoch; contention may delay reclamation further.
+/// [`Ptr`](super::Ptr) or [`RawPtr`](super::RawPtr) pointers to those chunks. Queued values become
+/// eligible for periodic reclamation after three global epoch advances from their retirement epoch.
 /// Periodic reclamation requires that each thread that first pushes into an empty epoch bucket
 /// continues creating and dropping guards, or shuts down. Guards on other threads alone need not
 /// drive reclamation while that first pushing thread remains alive but idle.

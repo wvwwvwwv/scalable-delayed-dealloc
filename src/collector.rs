@@ -40,8 +40,11 @@ pub(super) struct Collector {
     arena_slot: u8,
     /// Number of active readers.
     num_readers: usize,
-    /// Garbage bag.
-    bag: GarbageBag,
+    /// Garbage bags.
+    ///
+    /// Uses four bags instead of three, because the epoch witnessed in [`Self::new_guard`] can be
+    /// stale and the epoch values are recycled.
+    bags: [*mut Link; 4],
     /// Pointer to the next [`Collector`].
     next: AtomicPtr<Self>,
     /// Link to the next memory chunk.
@@ -92,16 +95,6 @@ pub(super) struct PrivateState {
     link: Link,
 }
 
-/// Garbage bag that temporarily stores retired links that may still be accessible.
-struct GarbageBag {
-    /// Pointer to the previous garbage queue.
-    prev: *mut Link,
-    /// Pointer to the current garbage queue.
-    current: *mut Link,
-    /// Pointer to the next garbage queue.
-    next: *mut Link,
-}
-
 /// [`CollectorAnchor`] helps allocate and clean up the thread-local [`Collector`].
 struct CollectorAnchor;
 
@@ -129,7 +122,7 @@ impl Collector {
             has_pending_work: false,
             arena_slot: u8::MAX,
             num_readers: 0,
-            bag: GarbageBag::new(),
+            bags: [null_mut(); 4],
             next: AtomicPtr::new(null_mut()),
             link: Link::new_unique(|ptr: *mut Link| {
                 arena::release_collector(Link::cast::<Self>(ptr, offset_of!(Self, link)));
@@ -146,7 +139,7 @@ impl Collector {
     /// Resets the [`Collector`] for reuse.
     #[inline]
     pub(super) fn reset(&mut self, arena_slot: u8) {
-        debug_assert!(self.bag.is_empty());
+        debug_assert!(self.is_empty());
 
         self.state.store(Self::INACTIVE, Relaxed);
         self.next_epoch_update = Self::CADENCE;
@@ -204,12 +197,12 @@ impl Collector {
 
                 // The epoch value may be any value from the last guard creation on this thread
                 // to the most recent value of `GLOBAL_ROOT.epoch`.
-                let mut new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
+                let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
 
                 // Every epoch update, pointer loading, memory retirement, and memory reclamation
                 // event is always placed between a pair of `SeqCst` memory barrier events (one in
-                // this method, and the other one in `scan`), where those `SeqCst` memory barriers are
-                // globally ordered by definition. This property ensures that a retired memory
+                // this method, and the other one in `scan`), where those `SeqCst` memory barriers
+                // are globally ordered by definition. This property ensures that a retired memory
                 // region cannot be reclaimed until any threads holding a pointer to the region turn
                 // inactive, because the reclaimer needs to wait for at least two `SeqCst` barrier
                 // events in `scan` to reclaim the memory region, and the fact that the other
@@ -218,38 +211,24 @@ impl Collector {
                 // two `scan` events must have observed that the thread was active (this cannot be
                 // achieved by `Release-Acquire` relationships), preventing the global epoch from
                 // advancing more than once; if the latter, trivial.
-                loop {
-                    if cfg!(feature = "loom")
-                        || cfg!(miri)
-                        || cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
-                    {
-                        (*this_ptr.as_ptr()).state.store(new_epoch.into(), Relaxed);
-                        fence(SeqCst);
-                    } else {
-                        // This special optimization is excerpted from
-                        // [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/).
-                        //
-                        // The rationale behind the code is that it compiles to `lock xchg` that
-                        // practically acts as a full memory barrier, which is generally faster than
-                        // `mfence`.
-                        (*this_ptr.as_ptr()).state.swap(new_epoch.into(), SeqCst);
-                    }
-
-                    // Re-read the global epoch after the `SeqCst` fence.
+                // `scan` only advances the global epoch when every active collector has
+                // announced that epoch, so the witnessed epoch can be stale by at most one
+                // advance. The fourth bag covers that advance; no re-announcement is needed.
+                if cfg!(feature = "loom")
+                    || cfg!(miri)
+                    || cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
+                {
+                    (*this_ptr.as_ptr()).state.store(new_epoch.into(), Relaxed);
+                    fence(SeqCst);
+                } else {
+                    // This special optimization is excerpted from
+                    // [`crossbeam_epoch`](https://docs.rs/crossbeam-epoch/).
                     //
-                    // A retirement made while this thread was quiescent happened in the epoch
-                    // observed here or an earlier one, so any thread that obtained a pointer to the
-                    // retired value before the retirement announced an epoch no later than the
-                    // newly observed epoch value. This needs a `SeqCst` fence between loading the
-                    // announced epoch and loading a pointer: announce the epoch again if it has
-                    // changed.
-                    let current_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
-                    if new_epoch == current_epoch {
-                        break;
-                    }
-                    new_epoch = current_epoch;
+                    // The rationale behind the code is that it compiles to `lock xchg` that
+                    // practically acts as a full memory barrier, which is generally faster than
+                    // `mfence`.
+                    (*this_ptr.as_ptr()).state.swap(new_epoch.into(), SeqCst);
                 }
-
                 if (*this_ptr.as_ptr()).epoch != new_epoch {
                     (*this_ptr.as_ptr()).epoch = new_epoch;
                     if (*this_ptr.as_ptr()).next_epoch_update != Self::CADENCE {
@@ -350,7 +329,7 @@ impl Collector {
     fn backoff_scan(this_ptr: NonNull<Self>, found_stale_collector: bool) {
         unsafe {
             (*this_ptr.as_ptr()).next_epoch_update = if !found_stale_collector
-                && (*this_ptr.as_ptr()).bag.is_empty()
+                && (*this_ptr.as_ptr()).is_empty()
                 && !(*this_ptr.as_ptr()).scan_obliged
             {
                 // Another scanner may take over shared work; do not retain a stale snapshot.
@@ -370,7 +349,8 @@ impl Collector {
             return;
         }
         unsafe {
-            (*this_ptr.as_ptr()).bag.push(ptr);
+            (*ptr).set_next_ptr((*this_ptr.as_ptr()).bags[0], Relaxed);
+            (*this_ptr.as_ptr()).bags[0] = ptr;
             Self::set_has_garbage(this_ptr);
         }
     }
@@ -392,7 +372,7 @@ impl Collector {
         link_len
     }
 
-    /// Deallocates all retired chunks in the bag.
+    /// Deallocates all retired chunks in the bags.
     ///
     /// Returns `false` if a complete cleanup is interrupted by a new guard or a new chain head.
     pub(super) fn clear<const COMPLETE_CLEANUP: bool>(this_ptr: *mut Self) -> bool {
@@ -410,20 +390,20 @@ impl Collector {
         }
 
         unsafe {
-            while !(*this_ptr).bag.is_empty() {
-                let garbage_queues = (*this_ptr).bag.pop_all();
+            while !(*this_ptr).is_empty() {
+                let garbage_bags = replace(&raw mut (*this_ptr).bags, [null_mut(); 4]);
 
                 // This can be executed on process termination without proper synchronization
                 // through the global epoch: `Acquire` prevents any loads in `Self::dealloc` from
                 // passing through the fence.
                 std::sync::atomic::fence(Acquire); // This cannot be a `loom` fence.
 
-                for link in garbage_queues {
+                for link in garbage_bags {
                     Self::dealloc(link);
                 }
 
-                // `Self::dealloc` may push more retired memory chunks into `bag`, and the fence
-                // prevents the compiler from optimizing memory access to `bag`.
+                // `Self::dealloc` may push more retired memory chunks into `bags`, and the fence
+                // prevents the compiler from optimizing memory access to `bags`.
                 std::sync::atomic::compiler_fence(Acquire);
 
                 if COMPLETE_CLEANUP {
@@ -522,9 +502,18 @@ impl Collector {
         }
     }
 
+    /// Returns `true` if the [`Collector`] contains no garbage values.
+    #[inline]
+    const fn is_empty(&self) -> bool {
+        self.bags[0].is_null()
+            && self.bags[1].is_null()
+            && self.bags[2].is_null()
+            && self.bags[3].is_null()
+    }
+
     /// Pushes the [`Collector`] onto the head of the global collector chain.
     #[inline]
-    fn push(collector: *mut Self) {
+    fn push_collector(collector: *mut Self) {
         let mut current = GLOBAL_ROOT.collectors.load(Relaxed);
         loop {
             unsafe {
@@ -552,7 +541,15 @@ impl Collector {
     #[inline]
     fn rotate_bags(this_ptr: NonNull<Self>) {
         unsafe {
-            let (link, empty) = (*this_ptr.as_ptr()).bag.rotate();
+            let link = (*this_ptr.as_ptr()).bags[1];
+            (*this_ptr.as_ptr()).bags[1] = (*this_ptr.as_ptr()).bags[2];
+            (*this_ptr.as_ptr()).bags[2] = (*this_ptr.as_ptr()).bags[3];
+            (*this_ptr.as_ptr()).bags[3] = (*this_ptr.as_ptr()).bags[0];
+            (*this_ptr.as_ptr()).bags[0] = null_mut();
+            let empty = (*this_ptr.as_ptr()).bags[1].is_null()
+                && (*this_ptr.as_ptr()).bags[2].is_null()
+                && (*this_ptr.as_ptr()).bags[3].is_null();
+
             // An observed epoch advance satisfies a bare epoch-driving request, but young
             // private work and mandatory local scans must retain their countdowns.
             (*this_ptr.as_ptr()).next_epoch_update = if empty
@@ -666,7 +663,7 @@ impl Collector {
             }
 
             // A memory region can be retired after a `SeqCst` barrier in a `Guard`, and the memory
-            // region can only be deallocated after three epoch updates have been observed. This
+            // region can only be deallocated after four epoch updates have been observed. This
             // `SeqCst` fence ensures that the epoch update is strictly sequenced relative to a
             // `Guard`, so that the retirement of the memory region is also globally ordered with
             // epoch updates.
@@ -690,7 +687,7 @@ impl Collector {
 
             // Local garbage still needs subsequent epoch observations and bag rotations.
             // This also covers collector links retired while scanning the chain.
-            if !(*this_ptr.as_ptr()).bag.is_empty() || has_pending {
+            if !(*this_ptr.as_ptr()).is_empty() || has_pending {
                 next_epoch_update = next_epoch_update.min(Self::CADENCE - 1);
             }
 
@@ -1104,57 +1101,6 @@ impl PrivateState {
 unsafe impl Send for PrivateState {}
 unsafe impl Sync for PrivateState {}
 
-impl GarbageBag {
-    /// Creates a new [`GarbageBag`].
-    #[inline]
-    const fn new() -> Self {
-        Self {
-            prev: null_mut(),
-            current: null_mut(),
-            next: null_mut(),
-        }
-    }
-
-    /// Returns `true` if the [`GarbageBag`] contains no items.
-    #[inline]
-    const fn is_empty(&self) -> bool {
-        self.prev.is_null() && self.current.is_null() && self.next.is_null()
-    }
-
-    /// Pushes a pointer onto the current queue.
-    #[inline]
-    fn push(&mut self, ptr: *mut Link) {
-        unsafe {
-            (*ptr).set_next_ptr(self.current, Relaxed);
-            self.current = ptr;
-        }
-    }
-
-    /// Pops all retired memory chunks from its queues.
-    #[inline]
-    const fn pop_all(&mut self) -> [*mut Link; 3] {
-        unsafe {
-            [
-                replace(&raw mut self.prev, null_mut()),
-                replace(&raw mut self.current, null_mut()),
-                replace(&raw mut self.next, null_mut()),
-            ]
-        }
-    }
-
-    /// Rotates the garbage queues.
-    #[inline]
-    const fn rotate(&mut self) -> (*mut Link, bool) {
-        let link = self.next;
-        self.next = self.prev;
-        self.prev = self.current;
-        self.current = null_mut();
-
-        let empty = self.next.is_null() && self.prev.is_null();
-        (link, empty)
-    }
-}
-
 impl CollectorAnchor {
     /// Allocates a new [`Collector`] instance.
     #[inline]
@@ -1163,7 +1109,7 @@ impl CollectorAnchor {
         #[cfg(all(test, not(feature = "loom")))]
         crate::tests::unit_tests::emulate_panic();
         let ptr = arena::acquire_collector();
-        Collector::push(ptr);
+        Collector::push_collector(ptr);
         unsafe { NonNull::new_unchecked(ptr) }
     }
 
@@ -1340,7 +1286,8 @@ mod tests {
 
     fn retired_count(this_ptr: NonNull<Collector>) -> usize {
         let mut count = 0;
-        for mut link in unsafe { (*this_ptr.as_ptr()).bag.pop_all() } {
+        for link in unsafe { (*this_ptr.as_ptr()).bags.iter() } {
+            let mut link = *link;
             while !link.is_null() {
                 count += 1;
                 link = unsafe { (*link).next_ptr(Relaxed) };
@@ -1397,8 +1344,9 @@ mod tests {
                                 }
                             );
                         }
-                        for head in collector.bag.pop_all() {
-                            Collector::dealloc(head);
+                        let this_ptr = NonNull::from(&mut collector);
+                        for _ in 0..4 {
+                            Collector::rotate_bags(this_ptr);
                         }
                         collector.reset(0);
                         assert!(!collector.has_pending_work);
@@ -1428,12 +1376,12 @@ mod tests {
         let link = ptr::from_mut(&mut callback)
             .map_addr(|addr| addr + offset_of!(Callback, link))
             .cast::<Link>();
-        unsafe { (*this_ptr.as_ptr()).bag.next = link };
+        unsafe { (*this_ptr.as_ptr()).bags[1] = link };
         Collector::rotate_bags(this_ptr);
         assert_eq!(collector.next_epoch_update, 0);
-        assert!(!collector.bag.is_empty());
-        for head in collector.bag.pop_all() {
-            Collector::dealloc(head);
+        assert!(!collector.is_empty());
+        for _ in 0..4 {
+            Collector::rotate_bags(this_ptr);
         }
     }
 
@@ -1531,7 +1479,7 @@ mod tests {
         collector.next_epoch_update = Collector::CADENCE - 1;
         let this_ptr = NonNull::from(&mut collector);
         Collector::rotate_bags(this_ptr);
-        assert!(collector.bag.is_empty());
+        assert!(collector.is_empty());
         assert!(!collector.scan_obliged);
         assert_eq!(collector.next_epoch_update, Collector::CADENCE - 1);
         assert_eq!(completed.load(Relaxed), 0);
@@ -1560,7 +1508,7 @@ mod tests {
         }));
         let mut collector = Collector::new();
         for _ in 0..4 {
-            Collector::dealloc(collector.bag.rotate().0);
+            Collector::rotate_bags(NonNull::from(&mut collector));
         }
         assert_eq!(completed.load(Relaxed), 0);
         thread::scope(|scope| {
@@ -1585,11 +1533,11 @@ mod tests {
         });
         root.collect_pending(NonNull::from(&mut collector));
         assert!(root.global_link.load(Acquire).is_null());
-        for _ in 0..2 {
-            Collector::dealloc(collector.bag.rotate().0);
+        for _ in 0..3 {
+            Collector::rotate_bags(NonNull::from(&mut collector));
             assert_eq!(completed.load(Relaxed), 0);
         }
-        Collector::dealloc(collector.bag.rotate().0);
+        Collector::rotate_bags(NonNull::from(&mut collector));
         assert_eq!(completed.load(Relaxed), 65);
     }
 
@@ -1889,14 +1837,14 @@ mod tests {
                 }
                 assert_eq!(
                     unsafe {
-                        !(*collector.as_ptr()).bag.is_empty() || (*collector.as_ptr()).scan_obliged
+                        !(*collector.as_ptr()).is_empty() || (*collector.as_ptr()).scan_obliged
                     },
                     kind != "idle"
                 );
                 guard.accelerate();
                 drop(guard);
                 unsafe {
-                    let can_idle = kind == "idle" && (*collector.as_ptr()).bag.is_empty();
+                    let can_idle = kind == "idle" && (*collector.as_ptr()).is_empty();
                     assert_eq!(
                         (*collector.as_ptr()).next_epoch_update,
                         if can_idle {
@@ -2032,11 +1980,11 @@ mod tests {
             (null_mut(), null_mut(), false)
         );
         assert!(root.private_states.load(Acquire).is_null());
-        assert_eq!(retired_count(this_ptr), 2);
+        assert_eq!(retired_count(this_ptr), 5);
         assert_eq!(
             root.scan_private(this_ptr, None),
             (null_mut(), null_mut(), false)
         );
-        assert_eq!(retired_count(this_ptr), 0);
+        assert_eq!(retired_count(this_ptr), 5);
     }
 }
