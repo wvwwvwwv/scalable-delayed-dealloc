@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 #[cfg(not(feature = "loom"))]
 use std::sync::atomic::fence;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
 
 #[cfg(feature = "loom")]
 use loom::sync::atomic::fence;
@@ -20,9 +20,9 @@ use super::{Epoch, Guard, Tag};
 #[repr(align(128))]
 pub(super) struct Collector {
     /// The current state of the collector.
-    state: AtomicU8,
+    state: AtomicUsize,
     /// The epoch announced by this collector on its most recent guard creation.
-    epoch: Epoch,
+    epoch: usize,
     /// Countdown of quiescent guard drops remaining before an epoch update is attempted.
     next_epoch_update: u8,
     /// Whether a private publication or exclusively owned pending work requires this thread to scan.
@@ -43,7 +43,7 @@ pub(super) struct Collector {
     /// Garbage bags.
     ///
     /// Uses four bags instead of three, because the epoch witnessed in [`Self::new_guard`] can be
-    /// stale and the epoch values are recycled.
+    /// stale.
     bags: [*mut Link; 4],
     /// Pointer to the next [`Collector`].
     next: AtomicPtr<Self>,
@@ -55,7 +55,7 @@ pub(super) struct Collector {
 #[derive(Default)]
 pub(super) struct CollectorRoot {
     /// Global epoch.
-    epoch: AtomicU8,
+    epoch: AtomicUsize,
     /// Linked list head.
     collectors: AtomicPtr<Collector>,
     /// Private-state list head. Insertion is lock-free; removal uses the collector-chain lock.
@@ -105,18 +105,22 @@ impl Collector {
     /// Shorter retry countdown when an active reader blocks epoch advancement.
     const BACKOFF: u8 = Self::CADENCE / 8;
 
-    /// State bit marking a quiescent collector.
-    const INACTIVE: u8 = Epoch::NUM_EPOCHS;
+    /// State bit marking a quiescent collector; the lower bits are the epoch.
+    ///
+    /// The epoch needs more than [`Epoch::NUM_EPOCHS`] values: a thread may announce an epoch long
+    /// after it was loaded, and it must not look like a current one. On 64-bit targets, it never
+    /// wraps around in practice.
+    const INACTIVE: usize = 1 << (usize::BITS - 2);
 
     /// Represents a shutting-down collector, reclaimable only when also inactive.
-    const INVALID: u8 = Epoch::NUM_EPOCHS << 1;
+    const INVALID: usize = 1 << (usize::BITS - 1);
 
     /// Creates a new [`Collector`].
     #[inline]
     pub(super) const fn new() -> Self {
         Self {
-            state: AtomicU8::new(Self::INACTIVE),
-            epoch: Epoch::from_u8(0),
+            state: AtomicUsize::new(Self::INACTIVE),
+            epoch: 0,
             next_epoch_update: Self::CADENCE,
             scan_obliged: false,
             has_pending_work: false,
@@ -197,7 +201,7 @@ impl Collector {
 
                 // The epoch value may be any value from the last guard creation on this thread
                 // to the most recent value of `GLOBAL_ROOT.epoch`.
-                let new_epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
+                let new_epoch = GLOBAL_ROOT.epoch.load(Relaxed);
 
                 // Every epoch update, pointer loading, memory retirement, and memory reclamation
                 // event is always placed between a pair of `SeqCst` memory barrier events (one in
@@ -211,14 +215,17 @@ impl Collector {
                 // two `scan` events must have observed that the thread was active (this cannot be
                 // achieved by `Release-Acquire` relationships), preventing the global epoch from
                 // advancing more than once; if the latter, trivial.
-                // `scan` only advances the global epoch when every active collector has
-                // announced that epoch, so the witnessed epoch can be stale by at most one
-                // advance. The fourth bag covers that advance; no re-announcement is needed.
+                //
+                // The epoch can be stale by any number of advances, because `scan` does not wait for
+                // an inactive collector. Once it is announced, at most one more advance is possible
+                // until the `Guard` is dropped, but the bags may be rotated for an epoch that was over
+                // before the values were retired. The fourth bag covers that; no re-announcement is
+                // needed.
                 if cfg!(feature = "loom")
                     || cfg!(miri)
                     || cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
                 {
-                    (*this_ptr.as_ptr()).state.store(new_epoch.into(), Relaxed);
+                    (*this_ptr.as_ptr()).state.store(new_epoch, Relaxed);
                     fence(SeqCst);
                 } else {
                     // This special optimization is excerpted from
@@ -227,7 +234,7 @@ impl Collector {
                     // The rationale behind the code is that it compiles to `lock xchg` that
                     // practically acts as a full memory barrier, which is generally faster than
                     // `mfence`.
-                    (*this_ptr.as_ptr()).state.swap(new_epoch.into(), SeqCst);
+                    (*this_ptr.as_ptr()).state.swap(new_epoch, SeqCst);
                 }
                 if (*this_ptr.as_ptr()).epoch != new_epoch {
                     (*this_ptr.as_ptr()).epoch = new_epoch;
@@ -255,7 +262,7 @@ impl Collector {
             debug_assert_eq!((*this_ptr.as_ptr()).state.load(Relaxed) & Self::INACTIVE, 0);
             debug_assert_eq!(
                 (*this_ptr.as_ptr()).state.load(Relaxed) & !Self::INVALID,
-                u8::from((*this_ptr.as_ptr()).epoch)
+                (*this_ptr.as_ptr()).epoch
             );
 
             if (*this_ptr.as_ptr()).num_readers == 1 {
@@ -273,10 +280,9 @@ impl Collector {
                     (*this_ptr.as_ptr()).next_epoch_update -= 1;
                 }
                 (*this_ptr.as_ptr()).num_readers = 0;
-                (*this_ptr.as_ptr()).state.store(
-                    u8::from((*this_ptr.as_ptr()).epoch) | Self::INACTIVE,
-                    Release,
-                );
+                (*this_ptr.as_ptr())
+                    .state
+                    .store((*this_ptr.as_ptr()).epoch | Self::INACTIVE, Release);
             } else {
                 (*this_ptr.as_ptr()).num_readers -= 1;
             }
@@ -294,7 +300,7 @@ impl Collector {
         // are globally ordered. If the `SeqCst` event during the `Guard` creation happened before
         // the other `SeqCst` event, this will either load the last previous epoch value or the
         // current value. If not, it is guaranteed that it reads the latest global epoch value.
-        Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed))
+        Epoch::from_global(GLOBAL_ROOT.epoch.load(Relaxed))
     }
 
     /// Returns `true` if the [`Collector`] potentially contains garbage.
@@ -492,7 +498,7 @@ impl Collector {
             } else {
                 0
             };
-            let state = u8::from((*this_ptr.as_ptr()).epoch) | Self::INVALID | inactive;
+            let state = (*this_ptr.as_ptr()).epoch | Self::INVALID | inactive;
             LOCAL_COLLECTOR.with(|local| *local.get() = null_mut());
             (*this_ptr.as_ptr()).state.store(state, Release);
             mark_scan_enforced();
@@ -573,14 +579,13 @@ impl Collector {
             let _reader_guard = Defer::new(this_ptr, |collector| {
                 (*collector.as_ptr()).num_readers -= 1;
                 if (*collector.as_ptr()).num_readers == 0 {
-                    (*collector.as_ptr()).state.store(
-                        u8::from((*collector.as_ptr()).epoch) | Self::INACTIVE,
-                        Release,
-                    );
+                    (*collector.as_ptr())
+                        .state
+                        .store((*collector.as_ptr()).epoch | Self::INACTIVE, Release);
                 }
             });
 
-            if u8::from((*this_ptr.as_ptr()).epoch) != GLOBAL_ROOT.epoch.load(Relaxed)
+            if (*this_ptr.as_ptr()).epoch != GLOBAL_ROOT.epoch.load(Relaxed)
                 || GLOBAL_ROOT.global_reader_counter.load(Acquire) != 0
             {
                 // The known epoch is outdated or there are global readers.
@@ -672,12 +677,12 @@ impl Collector {
                 return;
             }
 
-            let next_epoch = Epoch::from_u8(known_epoch).next();
-            GLOBAL_ROOT.epoch.store(next_epoch.into(), Relaxed);
+            let next_epoch = (known_epoch + 1) % Self::INACTIVE;
+            GLOBAL_ROOT.epoch.store(next_epoch, Relaxed);
 
             // Capture the pending-state range, including younger garbage, under the chain lock.
             let (begin_ptr, end_ptr, has_pending) =
-                GLOBAL_ROOT.scan_private(this_ptr, Some(next_epoch));
+                GLOBAL_ROOT.scan_private(this_ptr, Some(Epoch::from_global(next_epoch)));
 
             drop(unlock_guard);
 
@@ -1204,10 +1209,10 @@ impl Drop for CollectorAnchor {
 
                 let has_guards = (*this_ptr.as_ptr()).num_readers != 0;
                 if !has_guards {
-                    let epoch = Epoch::from_u8(GLOBAL_ROOT.epoch.load(Relaxed));
+                    let epoch = GLOBAL_ROOT.epoch.load(Relaxed);
                     (*this_ptr.as_ptr()).epoch = epoch;
                     (*this_ptr.as_ptr()).num_readers = 1;
-                    (*this_ptr.as_ptr()).state.store(epoch.into(), Relaxed);
+                    (*this_ptr.as_ptr()).state.store(epoch, Relaxed);
                     std::sync::atomic::fence(SeqCst);
                 }
 
@@ -1257,7 +1262,7 @@ thread_local! {
 
 /// The global and default [`CollectorRoot`].
 static GLOBAL_ROOT: CollectorRoot = CollectorRoot {
-    epoch: AtomicU8::new(0),
+    epoch: AtomicUsize::new(0),
     collectors: AtomicPtr::new(null_mut()),
     private_states: AtomicPtr::new(null_mut()),
     private_dirty: AtomicBool::new(false),
@@ -1290,6 +1295,32 @@ mod tests {
             }
         }
         count
+    }
+
+    #[test]
+    fn late_announcement() {
+        // - T1: load the epoch in `Guard::new`.
+        // - T2: 63 updates -> start to update the epoch again, T1 is still inactive.
+        // - T1: announce the epoch that was loaded 63 updates ago.
+        // - T2: complete the update -> T1 must prevent another update.
+        let guard = Guard::new();
+        let collector = guard.collector_ptr();
+        let epoch = unsafe { (*collector.as_ptr()).epoch };
+        let try_update = || {
+            let scanner = thread::spawn(|| (0..4).for_each(|_| Guard::new().accelerate()));
+            scanner.join().unwrap();
+        };
+        while GLOBAL_ROOT.epoch.load(Relaxed) == epoch {
+            try_update();
+        }
+        let current_epoch = GLOBAL_ROOT.epoch.load(Relaxed);
+
+        let late_epoch = epoch.wrapping_sub(63) % Collector::INACTIVE;
+        unsafe { (*collector.as_ptr()).state.store(late_epoch, SeqCst) };
+        try_update();
+        let new_epoch = GLOBAL_ROOT.epoch.load(Relaxed);
+        unsafe { (*collector.as_ptr()).state.store(epoch, SeqCst) };
+        assert_eq!(new_epoch, current_epoch);
     }
 
     #[test]
@@ -1675,7 +1706,7 @@ mod tests {
                     assert_eq!((*collector.as_ptr()).num_readers, 2);
                     assert_eq!(
                         (*collector.as_ptr()).state.load(Relaxed),
-                        u8::from((*collector.as_ptr()).epoch) | Collector::INVALID
+                        (*collector.as_ptr()).epoch | Collector::INVALID
                     );
                 }
                 drop(self.guards.pop());
@@ -1735,7 +1766,7 @@ mod tests {
         thread::spawn(move || {
             loop {
                 let guard = Guard::new();
-                if guard.epoch() != old_epoch {
+                if guard.epoch() != Epoch::from_global(old_epoch) {
                     break;
                 }
                 guard.accelerate();
@@ -1791,7 +1822,7 @@ mod tests {
                 let scanner = thread::spawn(move || {
                     loop {
                         let guard = Guard::new();
-                        if guard.epoch() != old_epoch {
+                        if guard.epoch() != Epoch::from_global(old_epoch) {
                             break;
                         }
                         guard.accelerate();

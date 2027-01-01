@@ -9,7 +9,7 @@ pub struct Epoch {
 }
 
 impl Epoch {
-    /// The number of epoch values the global epoch cycles through.
+    /// The number of [`Epoch`] values.
     pub(super) const NUM_EPOCHS: u8 = 64;
 
     /// Returns the value three epoch advances after `self`, wrapping around if necessary.
@@ -107,6 +107,12 @@ impl Epoch {
     #[inline]
     pub(super) const fn from_u8(value: u8) -> Epoch {
         Epoch { value }
+    }
+
+    /// Constructs an [`Epoch`] from the global epoch, which has more than `NUM_EPOCHS` values.
+    #[inline]
+    pub(super) const fn from_global(value: usize) -> Epoch {
+        Self::from_u8(value.to_le_bytes()[0] % Self::NUM_EPOCHS)
     }
 
     /// Converts an [`Epoch`] into a [`u8`] value.
